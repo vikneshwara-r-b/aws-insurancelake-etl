@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT-0
 import pytest
 import aws_cdk as cdk
-from aws_cdk.assertions import Template
+from aws_cdk.assertions import Annotations, Template, Match
+from cdk_nag import AwsSolutionsChecks
 
 from test.boto_mocking_helper import *
 from lib.step_functions_stack import StepFunctionsStack
@@ -155,3 +156,129 @@ def test_stack_has_correct_outputs(monkeypatch):
 
 	assert state_machine_output, 'Missing CF output for step functions state machine'
 	assert sns_topic_output, 'Missing CF output for SNS topic'
+
+def make_step_functions_stack(monkeypatch, environment: str = DEV):
+    monkeypatch.setattr(configuration.boto3, 'client', mock_boto3_client)
+
+    app = cdk.App()
+    dynamodb_stack = DynamoDbStack(app, 'DynamoDbStackForTests', target_environment='Dev')
+    glue_buckets_stack = GlueBucketsStack(app, 'GlueBucketsStackForTests', target_environment='Dev')
+    athena_workgroup_stack = AthenaWorkgroupStack(
+        app,
+        'AthenaWorkgroupStackForTests',
+        target_environment='Dev',
+        glue_scripts_temp_bucket=glue_buckets_stack.glue_scripts_temp_bucket,
+    )
+    glue_jobs_stack = GlueJobsStack(
+        app,
+        'GlueJobsStackForTests',
+        target_environment='Dev',
+        hash_values_table=dynamodb_stack.hash_values_table,
+        value_lookup_table=dynamodb_stack.value_lookup_table,
+        multi_lookup_table=dynamodb_stack.value_lookup_table,
+        dq_results_table=dynamodb_stack.dq_results_table,
+        data_lineage_table=dynamodb_stack.data_lineage_table,
+        glue_scripts_bucket=glue_buckets_stack.glue_scripts_bucket,
+        glue_scripts_temp_bucket=glue_buckets_stack.glue_scripts_temp_bucket,
+        athena_workgroup=athena_workgroup_stack.athena_workgroup,
+    )
+    return StepFunctionsStack(
+        app,
+        f'{environment}-StepFunctionsStackForTests',
+        target_environment=environment,
+        collect_to_cleanse_job=glue_jobs_stack.collect_to_cleanse_job,
+        cleanse_to_consume_job=glue_jobs_stack.cleanse_to_consume_job,
+        consume_entity_match_job=glue_jobs_stack.consume_entity_match_job,
+        job_audit_table=dynamodb_stack.job_audit_table,
+        glue_scripts_bucket=glue_buckets_stack.glue_scripts_bucket,
+    )
+
+
+def find_lambda_by_name(template: Template, name_suffix: str) -> tuple:
+    functions = template.find_resources('AWS::Lambda::Function')
+    matches = [
+        (logical_id, resource) for logical_id, resource in functions.items()
+        if str(resource['Properties'].get('FunctionName', '')).endswith(name_suffix)
+    ]
+    assert len(matches) == 1, f'Expected one Lambda function named *{name_suffix}'
+    return matches[0]
+
+
+def test_failure_alerting_resources_in_every_environment(monkeypatch):
+    for environment in [DEV, TEST, PROD]:
+        template = Template.from_stack(make_step_functions_stack(monkeypatch, environment))
+
+        template.resource_count_is('AWS::SQS::Queue', 1)
+        template.resource_count_is('AWS::CloudWatch::Alarm', 1)
+        # Existing ETL notification topic plus the new failure alert topic
+        template.resource_count_is('AWS::SNS::Topic', 2)
+        template.has_resource_properties('AWS::SQS::Queue', {
+            'QueueName': f'{environment.lower()}-insurancelake-etl-trigger-dlq',
+        })
+
+
+def test_only_etl_trigger_has_dead_letter_queue(monkeypatch):
+    stack = make_step_functions_stack(monkeypatch)
+    template = Template.from_stack(stack)
+    queue_logical_id = list(template.find_resources('AWS::SQS::Queue').keys())[0]
+
+    _, trigger = find_lambda_by_name(template, '-etl-trigger')
+    assert trigger['Properties']['DeadLetterConfig'] == {
+        'TargetArn': { 'Fn::GetAtt': [ queue_logical_id, 'Arn' ] }
+    }
+
+    for name_suffix in [ '-etl-status-update', '-etl-dependency-trigger' ]:
+        _, function = find_lambda_by_name(template, name_suffix)
+        assert 'DeadLetterConfig' not in function['Properties'], \
+            f'{name_suffix} should not get a dead-letter queue'
+
+
+def test_etl_trigger_role_can_use_dead_letter_queue_and_describe_executions(monkeypatch):
+    stack = make_step_functions_stack(monkeypatch)
+    template = Template.from_stack(stack)
+    queue_logical_id = list(template.find_resources('AWS::SQS::Queue').keys())[0]
+    key_logical_id = list(template.find_resources('AWS::KMS::Key').keys())[0]
+    _, trigger = find_lambda_by_name(template, '-etl-trigger')
+    trigger_role_logical_id = trigger['Properties']['Role']['Fn::GetAtt'][0]
+
+    template.has_resource_properties('AWS::IAM::Policy', {
+        'Roles': [ { 'Ref': trigger_role_logical_id } ],
+        'PolicyDocument': {
+            'Statement': Match.array_with([
+                Match.object_like({
+                    'Effect': 'Allow',
+                    'Action': 'sqs:SendMessage',
+                    'Resource': { 'Fn::GetAtt': [ queue_logical_id, 'Arn' ] },
+                }),
+                Match.object_like({
+                    'Effect': 'Allow',
+                    'Action': [ 'kms:Decrypt', 'kms:GenerateDataKey' ],
+                    'Resource': { 'Fn::GetAtt': [ key_logical_id, 'Arn' ] },
+                }),
+                Match.object_like({
+                    'Effect': 'Allow',
+                    'Action': 'states:DescribeExecution',
+                    'Resource': Match.any_value(),
+                }),
+            ]),
+        },
+    })
+
+
+def test_step_functions_stack_has_no_unsuppressed_cdk_nag_findings(monkeypatch):
+    # AwsSolutions-L1 (latest Lambda runtime) depends on the installed aws-cdk-lib version, not on
+    # this code: newer aws-cdk-lib releases know newer Python runtimes than the stack uses. It is
+    # excluded here so the test checks the findings this repository controls.
+    for environment in [DEV, TEST, PROD]:
+        stack = make_step_functions_stack(monkeypatch, environment)
+        cdk.Aspects.of(stack).add(AwsSolutionsChecks())
+
+        errors = [
+            error for error in Annotations.from_stack(stack).find_error(
+                '*', Match.string_like_regexp('AwsSolutions-.*'))
+            if 'AwsSolutions-L1' not in str(error.entry.data)
+        ]
+        warnings = Annotations.from_stack(stack).find_warning('*', Match.string_like_regexp('AwsSolutions-.*'))
+
+        assert errors == [], f'{environment}: unsuppressed cdk-nag errors: {[str(e.entry.data) for e in errors]}'
+        assert warnings == [], f'{environment}: unsuppressed cdk-nag warnings: {[str(w.entry.data) for w in warnings]}'

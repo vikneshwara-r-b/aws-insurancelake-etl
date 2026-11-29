@@ -12,10 +12,12 @@ import aws_cdk.aws_s3 as s3
 import aws_cdk.aws_s3_notifications as s3_notifications
 import aws_cdk.aws_sns as sns
 import aws_cdk.aws_sns_subscriptions as subscriptions
+import aws_cdk.aws_sqs as sqs
 import aws_cdk.aws_stepfunctions as stepfunctions
 import aws_cdk.aws_stepfunctions_tasks as stepfunctions_tasks
 from cdk_nag import NagSuppressions
 
+from .failure_alerting import FailureAlerting
 from .stack_import_helper import ImportedBuckets
 from .configuration import (
     DEV, PROD, TEST, STATE_MACHINE, NOTIFICATION_TOPIC,
@@ -230,6 +232,16 @@ class StepFunctionsStack(cdk.Stack):
         ], apply_to_children=True)
 
 
+        # Failed asynchronous invocations of the trigger go to a dead-letter queue and raise an alarm
+        failure_alerting = FailureAlerting(
+            self,
+            f'{target_environment}{self.logical_id_prefix}EtlFailureAlerting',
+            target_environment=target_environment,
+            logical_id_prefix=self.logical_id_prefix,
+            resource_name_prefix=self.resource_name_prefix,
+            removal_policy=self.removal_policy,
+        )
+
         trigger_function = self.lambda_function_for_etl(
             logical_id_suffix='EtlTrigger',
             resource_name_suffix='etl-trigger',
@@ -243,7 +255,30 @@ class StepFunctionsStack(cdk.Stack):
             job_audit_table=job_audit_table,
             state_machine=machine,
             glue_scripts_bucket=glue_scripts_bucket,
+            dead_letter_queue=failure_alerting.trigger_dlq,
         )
+        failure_alerting.grant_dlq_send(trigger_function)
+
+        # Duplicate S3 events: the handler checks whether an existing execution with the same
+        # name was started for the same object. Execution names are only known at runtime.
+        execution_arn_pattern = \
+            f'arn:{self.partition}:states:{self.region}:{self.account}:execution:{machine.state_machine_name}:*'
+        trigger_function.add_to_role_policy(iam.PolicyStatement(
+            actions=['states:DescribeExecution'],
+            resources=[execution_arn_pattern],
+        ))
+        execution_wildcard_finding = \
+            '/^Resource::arn:<AWS::Partition>:states:<AWS::Region>:<AWS::AccountId>:execution:.*:\\*$/g'
+        NagSuppressions.add_resource_suppressions(trigger_function.role.node.find_child('DefaultPolicy'), [
+            {
+                'id': 'AwsSolutions-IAM5',
+                'reason': (
+                    'DescribeExecution needs the execution name, which is only known at runtime; '
+                    'the wildcard is limited to executions of this one state machine'
+                ),
+                'applies_to': [{'regex': execution_wildcard_finding}],
+            },
+        ])
 
         # Will create CustomResource and Lambda to add event handler to imported bucket
         # TODO: Apply rotation and retention policies to Custom Resource Lambda log group
@@ -484,6 +519,7 @@ class StepFunctionsStack(cdk.Stack):
         state_machine: stepfunctions.StateMachine = None,
         glue_scripts_bucket: s3.Bucket = None,
         lambda_environment: dict = {},
+        dead_letter_queue: sqs.IQueue = None,
     ) -> _lambda.Function:
         """Creates a Lambda Function to support the ETL process
 
@@ -503,6 +539,8 @@ class StepFunctionsStack(cdk.Stack):
             Optional Step Function StateMachine for execution (if used by the Lambda)
         lambda_environment: optional
             Optional environment variable key, value pairs to pass to Lambda
+        dead_letter_queue: optional
+            Optional SQS queue for events that fail all asynchronous invocation attempts
 
         Returns
         -------
@@ -531,6 +569,7 @@ class StepFunctionsStack(cdk.Stack):
             environment=lambda_environment,
             timeout=cdk.Duration.seconds(10),
             log_group=cloudwatch_log_group,
+            dead_letter_queue=dead_letter_queue,
             role=self.get_lambda_role(
                 logical_id_suffix,
                 resource_name_suffix,
