@@ -30,6 +30,9 @@ from .configuration import (
 # and that copy does not define the constant. Reading the key here keeps synthesis working.
 FAILURE_ALERT_EMAIL_PARAMETER_KEY = 'failure_alert_email_parameter'
 
+# Failure playbook linked from the alarm descriptions, relative to the repository root
+TROUBLESHOOTING_GUIDE_PATH = 'docs/troubleshooting_missing_table.md'
+
 
 class StepFunctionsStack(cdk.Stack):
     def __init__(
@@ -284,7 +287,8 @@ class StepFunctionsStack(cdk.Stack):
             alarm_name_suffix='etl-state-machine-failed',
             alarm_description=(
                 'An ETL workflow execution failed. Check the failed execution in Step Functions '
-                'and the error_message in the job audit table.'
+                'and the error_message in the job audit table. '
+                f'Playbook: {TROUBLESHOOTING_GUIDE_PATH} in the repository.'
             ),
             metric=machine.metric_failed(period=cdk.Duration.minutes(1), statistic=cloudwatch.Stats.SUM),
         )
@@ -295,7 +299,8 @@ class StepFunctionsStack(cdk.Stack):
             alarm_name_suffix='etl-trigger-errors',
             alarm_description=(
                 'The ETL trigger Lambda failed for an uploaded file. Lambda retries it; if all '
-                'retries fail, the event goes to the ETL trigger dead-letter queue.'
+                'retries fail, the event goes to the ETL trigger dead-letter queue. '
+                f'Playbook: {TROUBLESHOOTING_GUIDE_PATH} in the repository.'
             ),
             metric=trigger_function.metric_errors(period=cdk.Duration.minutes(1), statistic=cloudwatch.Stats.SUM),
             evaluation_periods=5,

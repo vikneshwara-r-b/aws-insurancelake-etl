@@ -261,6 +261,34 @@ def test_state_machine_failed_and_trigger_errors_alarms_notify_alert_topic(monke
     }) == {}
 
 
+def test_new_alarm_descriptions_link_the_troubleshooting_guide_and_dlq_description_is_unchanged(monkeypatch):
+    import os
+    import lib.step_functions_stack as step_functions_stack
+
+    guide_path = step_functions_stack.TROUBLESHOOTING_GUIDE_PATH
+    assert guide_path == 'docs/troubleshooting_missing_table.md'
+    repository_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    assert os.path.isfile(os.path.join(repository_root, guide_path))
+
+    template = Template.from_stack(make_step_functions_stack(monkeypatch))
+    descriptions = {
+        alarm['Properties']['AlarmName']: alarm['Properties']['AlarmDescription']
+        for alarm in template.find_resources('AWS::CloudWatch::Alarm').values()
+    }
+
+    for alarm_name in ['dev-insurancelake-etl-state-machine-failed', 'dev-insurancelake-etl-trigger-errors']:
+        assert descriptions[alarm_name].endswith(
+            ' Playbook: docs/troubleshooting_missing_table.md in the repository.'), alarm_name
+        # CloudWatch limit for AlarmDescription
+        assert len(descriptions[alarm_name]) < 1024, alarm_name
+
+    # Shown in the drill evidence; must stay as it was
+    assert descriptions['dev-insurancelake-etl-trigger-dlq-not-empty'] == (
+        'An uploaded file could not start the ETL workflow after all retries. '
+        'The S3 event is in the ETL trigger dead-letter queue; fix the cause, then replay it.'
+    )
+
+
 def test_only_etl_trigger_has_dead_letter_queue(monkeypatch):
     stack = make_step_functions_stack(monkeypatch)
     template = Template.from_stack(stack)
