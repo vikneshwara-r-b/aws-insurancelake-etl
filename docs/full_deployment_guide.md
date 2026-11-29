@@ -372,6 +372,37 @@ Before you deploy your resources, you must provide the manual variables and upon
     {: .note }
     We recommend that you keep the logical ID prefix and resource name prefix consistent between repositories.
 
+1. In the `configuration.py` in the ETL repository, set `FAILURE_ALERT_EMAIL_PARAMETER` for each environment. The value is the **name** of an AWS Systems Manager Parameter Store `String` parameter that holds the email address for ETL failure alerts (the ETL trigger dead-letter queue alarm). CloudFormation reads the parameter in the target account at deployment time, so the address is not stored in the repository, and manual deployments and the CI/CD pipeline use the same value. An empty value means no email subscription.
+
+    {: .warning }
+    The `configuration.py` from the Infrastructure repository does not define `FAILURE_ALERT_EMAIL_PARAMETER`. After you copy it, add the constant definition and the per-environment values back, or AWS CDK synthesis of the ETL stacks fails.
+
+    Example (only the added lines are shown):
+
+    ```python
+    FAILURE_ALERT_EMAIL_PARAMETER = 'failure_alert_email_parameter'
+
+    local_mapping = {
+        DEV: {
+            FAILURE_ALERT_EMAIL_PARAMETER: '/insurancelake/dev/etl/failure-alert-email',
+        },
+        TEST: {
+            FAILURE_ALERT_EMAIL_PARAMETER: '',
+        },
+        PROD: {
+            FAILURE_ALERT_EMAIL_PARAMETER: '',
+        }
+    }
+    ```
+
+1. For each environment with a parameter name, create the parameter in that environment's account and Region before the first deployment. AWS CDK does not create it, and the Step Functions stack deployment fails if it does not exist. Use the `String` type; CloudFormation cannot read a `SecureString` parameter for this setting.
+
+    ```bash
+    aws ssm put-parameter --name /insurancelake/dev/etl/failure-alert-email --type String --value <your email address>
+    ```
+
+    After deployment, confirm the subscription in the email sent by AWS Notifications. Alerts are delivered only after confirmation.
+
 1. Open the application file [lib/tagging.py](https://github.com/aws-solutions-library-samples/aws-insurancelake-etl/blob/main/lib/tagging.py) and adjust the tag names and values in the `tag_map` dictionary within the function `get_tag` as needed by your organization. You can edit the existing tag parameters, or add your own tag parameters.
 
     {: .note }
