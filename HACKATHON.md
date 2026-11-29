@@ -23,12 +23,14 @@ Findings come from the baseline review in [hackathon/review-baseline/](hackathon
 
 - [ ] Baseline review committed
 - [ ] "Before" evidence committed
-- [ ] F3 implemented and tested
+- [x] F3 implemented and tested
+- [x] F3 deployed to Dev
 - [ ] F4 implemented and tested
 - [ ] F12 implemented and tested
 - [ ] F18 implemented
 - [ ] F19 implemented
-- [ ] Live failure drill run after the change
+- [x] Live failure drill run after the change (alert email and DLQ replay; evidence in
+  [hackathon/demo/after/](hackathon/demo/after/))
 - [ ] Second review run
 - [ ] Write-up and video submitted
 
