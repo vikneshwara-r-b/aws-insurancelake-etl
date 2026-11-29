@@ -123,6 +123,14 @@ If you'd like to get started quickly transforming some sample raw insurance data
     ```bash
     cd ../aws-insurancelake-etl
     ```
+1. Create the AWS Systems Manager Parameter Store parameter that holds the email address for ETL failure alerts. The Step Functions stack reads it at deployment time, so the address is not stored in the repository or the CloudFormation template.
+    ```bash
+    aws ssm put-parameter --name /insurancelake/dev/etl/failure-alert-email --type String --value <your email address>
+    ```
+    - The parameter name is set per environment by `FAILURE_ALERT_EMAIL_PARAMETER` in `lib/configuration.py` (Dev: `/insurancelake/dev/etl/failure-alert-email`; Test and Prod: empty, which means no email subscription).
+    - The parameter is not created by AWS CDK. If it does not exist, the Step Functions stack deployment fails. To deploy without email alerts, set the Dev value of `FAILURE_ALERT_EMAIL_PARAMETER` to `''`.
+    - Use the `String` type. CloudFormation cannot read a `SecureString` parameter for this setting.
+    - The same parameter is used by manual `cdk deploy` and by the CI/CD pipeline. To change the address, update the parameter and deploy the Step Functions stack again.
 1. Deploy the ETL resources in the development environment (six stacks).
     ```bash
     cdk deploy Dev-InsuranceLakeEtlPipeline/Dev/*
@@ -132,6 +140,7 @@ If you'd like to get started quickly transforming some sample raw insurance data
     - Wait approximately 4 minutes for deployment to finish.
 1. Review and accept IAM credential creation for the Step Functions stack.
     - Wait approximately 4 minutes for deployment of Step Functions and Athena Helper stacks to finish.
+1. Confirm the subscription in the email sent by AWS Notifications to the address in the parameter. Failure alerts are delivered only after the subscription is confirmed.
 
 ### Try out the ETL Process
 
@@ -220,6 +229,11 @@ If you'd like to get started quickly transforming some sample raw insurance data
 ## Cleanup
 
 Refer to the [Quickstart Cleanup](https://aws-solutions-library-samples.github.io/aws-insurancelake-etl/quickstart_cleanup/) instructions.
+
+The failure alert email parameter is not managed by AWS CDK, so delete it separately:
+```bash
+aws ssm delete-parameter --name /insurancelake/dev/etl/failure-alert-email
+```
 
 ---
 
