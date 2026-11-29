@@ -92,6 +92,7 @@ class StepFunctionsStack(cdk.Stack):
             topic_name=f'{target_environment.lower()}-{self.resource_name_prefix}-etl-notification-topic',
             display_name='InsuranceLake ETL Notifications Topic',
             master_key=self.buckets.s3_kms_key,
+            enforce_ssl=True,
         )
 
         status_function = self.lambda_function_for_etl(

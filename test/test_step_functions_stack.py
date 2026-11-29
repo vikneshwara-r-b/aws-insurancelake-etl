@@ -386,6 +386,30 @@ def test_state_machine_publishes_status_attribute_used_by_email_filter(monkeypat
         in definition
 
 
+def test_etl_notification_topic_policy_denies_publish_without_tls(monkeypatch):
+    for environment in [DEV, TEST, PROD]:
+        template = Template.from_stack(make_step_functions_stack(monkeypatch, environment))
+        topics = template.find_resources('AWS::SNS::Topic')
+        notification_topic_logical_id = [
+            logical_id for logical_id, topic in topics.items()
+            if topic['Properties'].get('TopicName') == f'{environment.lower()}-insurancelake-etl-notification-topic'
+        ][0]
+
+        template.has_resource_properties('AWS::SNS::TopicPolicy', {
+            'Topics': [ { 'Ref': notification_topic_logical_id } ],
+            'PolicyDocument': {
+                'Statement': Match.array_with([
+                    Match.object_like({
+                        'Effect': 'Deny',
+                        'Action': 'sns:Publish',
+                        'Principal': '*',
+                        'Condition': { 'Bool': { 'aws:SecureTransport': 'false' } },
+                    }),
+                ]),
+            },
+        })
+
+
 def test_failure_alert_key_matches_configuration_constant():
     import lib.step_functions_stack as step_functions_stack
     assert step_functions_stack.FAILURE_ALERT_EMAIL_PARAMETER_KEY == configuration.FAILURE_ALERT_EMAIL_PARAMETER
