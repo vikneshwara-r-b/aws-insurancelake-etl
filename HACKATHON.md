@@ -21,8 +21,8 @@ Findings come from the baseline review in [hackathon/review-baseline/](hackathon
 
 ## Status
 
-- [ ] Baseline review committed
-- [ ] "Before" evidence committed
+- [x] Baseline review committed
+- [x] "Before" evidence committed
 - [x] F3 implemented and tested
 - [x] F3 deployed to Dev
 - [ ] F4 implemented and tested

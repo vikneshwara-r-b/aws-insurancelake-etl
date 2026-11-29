@@ -18,8 +18,7 @@ dead-letter queue with `hackathon/demo/replay_dlq.py`.
 | `a03_cloudwatch_alarms.png` | CloudWatch Alarms (1): `dev-insurancelake-etl-trigger-dlq-not-empty`, state OK, actions enabled, last state update 2026-11-29 16:09:27 (UTC), condition `ApproximateNumberOfMessag…` 1 datapoint within 1 minute | F3/F4: an alarm exists on the DLQ (compare `../before/healthy-baseline/12_cloudwatch_no_alarm.png`: 0 alarms) |
 | `a04_dev-insurancelake-etl-failure-alerts_sns_subcriptions.png` | SNS topic `dev-insurancelake-etl-failure-alerts` (display name "InsuranceLake ETL Failure Alerts", Standard): Subscriptions (1), protocol EMAIL, status Confirmed (endpoint masked) | F4: the new alert topic has a confirmed human subscriber |
 | `a05_dev-insurancelake-etl-trigger-dlq_sqs.png` | SQS Queues (1): `dev-insurancelake-etl-trigger-dlq`, Standard, created 2026-11-29T21:37+05:30, 0 messages available, 0 in flight, encryption AWS Key Management Service key (SSE-KMS) | F3: the DLQ exists, is KMS encrypted and is empty before the drill |
-| `a08_-a_lambda_env_var_added_bogus_value.png` | `dev-insurancelake-etl-trigger` environment variables (3): `SFN_STATE_MACHINE_ARN` = `does-not-exist`. The panel reads "Last fetched 29/11/2026, 12:18:21 GMT+5:30" | Drill setup: the trigger is pointed at an invalid state machine. See note 1 |
-| `a08-b_upload_claim_data.png` | CloudShell (us-east-2): `aws s3 cp resources/syntheticgeneral-policy-data.csv` to the Collect bucket under `SyntheticGeneralData/PolicyData/`, and the `upload:` confirmation | Drill trigger: a file lands in the Collect bucket. See note 2 |
+| `a08-b_upload_policy_data.png` | CloudShell (us-east-2): `aws s3 cp resources/syntheticgeneral-policy-data.csv` to the Collect bucket under `SyntheticGeneralData/PolicyData/`, and the `upload:` confirmation | Drill trigger: a file lands in the Collect bucket. See note 2 |
 | `a09_sqs_dlq_one_message.png` | SQS: `dev-insurancelake-etl-trigger-dlq` with 1 message available, 0 in flight | F3: the failed event was kept, not dropped |
 | `a10_sqs_poll_message.png` | DLQ "Send and receive messages": message `627a610d-…` sent 2026-11-29T22:23+05:30, receive count 3. Body is the raw S3 event: `ObjectCreated:CompleteMultipartUpload`, eventTime `2026-11-29T16:50:23.311Z`, key `SyntheticGeneralData/PolicyData/syntheticgeneral-policy-data.csv`, size 10500341 | F3: the DLQ holds the original S3 event, enough to replay it |
 | `a11_cloudwatch_logs_runtime_error.png` | Log group `/aws/lambda/dev-insurancelake-etl-trigger`, filter `RuntimeError`, UTC: three `[ERROR] RuntimeError: Step Function StartExecution failed: ... (InvalidArn) ... 'Invalid ARN prefix: does-not-exist'` events at 16:50:27.668Z, 16:51:31.548Z, 16:53:44.437Z (`lambda_handler.py`, line 288) | The initial attempt and both Lambda retries failed before the event went to the DLQ |
@@ -43,7 +42,6 @@ Only times that can be read in the images. Times are as displayed; no time was e
 |-------|-------------------|------------------------|--------|
 | DLQ created | 2026-11-29T21:37 | UTC+05:30 | a05, a09, a17-a |
 | Alarm state OK (before the drill) | 2026-11-29 16:09:27 | UTC | a03 |
-| Bogus value visible in the console | Last fetched 29/11/2026, 12:18:21 | GMT+5:30 | a08_-a (see note 1) |
 | File uploaded | not visible | not visible | a08-b |
 | S3 event time | 2026-11-29T16:50:23.311Z | UTC | a10 |
 | RuntimeError logged (1 of 3) | 2026-11-29T16:50:27.668Z | UTC | a11 |
@@ -73,14 +71,12 @@ DLQ. The email client shows 10:26 PM without a time zone, so it is not used for 
 
 ## Notes
 
-1. `a08_-a` shows "Last fetched 29/11/2026, 12:18:21 GMT+5:30", which is earlier than the DLQ's
-   creation time (21:37 at UTC+05:30, a05). The participant states this capture was taken during the
-   drill. Independently of that capture, a11 (three `does-not-exist` InvalidArn errors at 16:50 to
-   16:53 UTC) and the dry run in a15 show the bogus value was in effect at drill time.
-2. The file name `a08-b_upload_claim_data.png` says "claim"; the image shows
-   `syntheticgeneral-policy-data.csv` being uploaded to `PolicyData/`. The DLQ message (a10) and the
-   replayed execution (a16_a) are for the same policy file. The participant states this capture was
-   taken during the drill; no time is visible in it.
+1. There is no screenshot of the variable being set for this drill. The bogus value's effect is shown
+   by a11 (`does-not-exist` InvalidArn errors in the logs) and a15 (the dry run's original error). The
+   earlier set-up screenshot is in `../before/silent-failure/`.
+2. `a08-b_upload_policy_data.png` shows `syntheticgeneral-policy-data.csv` being uploaded to
+   `PolicyData/`; no time is visible in it. The DLQ message (a10) and the replayed execution (a16_a)
+   are for the same policy file.
 3. `a17-b` shows the alarm list with state OK. The alarm's history panel is not captured.
 4. Nothing unexpected was observed in the drill itself: the alarm reached ALARM, the email arrived,
    the replay reported 0 failures, and the replayed execution succeeded.
