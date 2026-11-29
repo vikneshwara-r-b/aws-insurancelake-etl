@@ -3,6 +3,7 @@
 import os
 import aws_cdk as cdk
 from constructs import Construct
+import aws_cdk.aws_cloudwatch as cloudwatch
 import aws_cdk.aws_dynamodb as dynamodb
 import aws_cdk.aws_logs as logs
 import aws_cdk.aws_glue as glue
@@ -275,6 +276,29 @@ class StepFunctionsStack(cdk.Stack):
             dead_letter_queue=failure_alerting.trigger_dlq,
         )
         failure_alerting.grant_dlq_send(trigger_function)
+
+        # Failed workflows (including Glue job failures, which the catch routes to the Fail state)
+        failure_alerting.add_alarm(
+            logical_id_suffix='EtlStateMachineFailedAlarm',
+            alarm_name_suffix='etl-state-machine-failed',
+            alarm_description=(
+                'An ETL workflow execution failed. Check the failed execution in Step Functions '
+                'and the error_message in the job audit table.'
+            ),
+            metric=machine.metric_failed(period=cdk.Duration.minutes(1), statistic=cloudwatch.Stats.SUM),
+        )
+        # Each asynchronous retry of the trigger is a separate invocation. A five-period window keeps
+        # the alarm in ALARM between retries of the same event, so one incident sends one notification.
+        failure_alerting.add_alarm(
+            logical_id_suffix='EtlTriggerErrorsAlarm',
+            alarm_name_suffix='etl-trigger-errors',
+            alarm_description=(
+                'The ETL trigger Lambda failed for an uploaded file. Lambda retries it; if all '
+                'retries fail, the event goes to the ETL trigger dead-letter queue.'
+            ),
+            metric=trigger_function.metric_errors(period=cdk.Duration.minutes(1), statistic=cloudwatch.Stats.SUM),
+            evaluation_periods=5,
+        )
 
         # Duplicate S3 events: the handler checks whether an existing execution with the same
         # name was started for the same object. Execution names are only known at runtime.

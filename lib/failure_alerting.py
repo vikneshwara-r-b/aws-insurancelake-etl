@@ -55,6 +55,8 @@ class FailureAlerting(Construct):
         stack = cdk.Stack.of(self)
         name_prefix = f'{target_environment.lower()}-{resource_name_prefix}'
         id_prefix = f'{target_environment}{logical_id_prefix}'
+        self._name_prefix = name_prefix
+        self._id_prefix = id_prefix
         alarm_arn_pattern = f'arn:{stack.partition}:cloudwatch:{stack.region}:{stack.account}:alarm:*'
 
         self.key = kms.Key(
@@ -137,6 +139,52 @@ class FailureAlerting(Construct):
             cdk.Annotations.of(self).add_info(
                 'No failure alert email parameter configured; the failure alert topic has no email subscription.'
             )
+
+    def add_alarm(
+        self,
+        logical_id_suffix: str,
+        alarm_name_suffix: str,
+        alarm_description: str,
+        metric: cloudwatch.IMetric,
+        evaluation_periods: int = 1,
+    ) -> cloudwatch.Alarm:
+        """Alarms when the metric is at least 1 in any period of the window, and notifies the alert topic
+
+        Missing data is not breaching, so periods without datapoints count as healthy.
+
+        Parameters
+        ----------
+        logical_id_suffix
+            Suffix for the alarm's logical ID
+        alarm_name_suffix
+            Suffix for the alarm name, after the environment and resource name prefix
+        alarm_description
+            What went wrong and what to do, shown in the alert email
+        metric
+            The metric to alarm on, with its period and statistic already set
+        evaluation_periods: optional
+            Number of periods in the evaluation window; one breaching period in the window is
+            enough to alarm, and the alarm returns to OK only after a full window without one
+
+        Returns
+        -------
+        cloudwatch.Alarm
+            The alarm, with the alert topic as its alarm action
+        """
+        alarm = cloudwatch.Alarm(
+            self,
+            f'{self._id_prefix}{logical_id_suffix}',
+            alarm_name=f'{self._name_prefix}-{alarm_name_suffix}',
+            alarm_description=alarm_description,
+            metric=metric,
+            threshold=1,
+            comparison_operator=cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+            evaluation_periods=evaluation_periods,
+            datapoints_to_alarm=1,
+            treat_missing_data=cloudwatch.TreatMissingData.NOT_BREACHING,
+        )
+        alarm.add_alarm_action(cloudwatch_actions.SnsAction(self.alert_topic))
+        return alarm
 
     def grant_dlq_send(self, function: _lambda.IFunction):
         """Allows a Lambda function to write to the encrypted dead-letter queue

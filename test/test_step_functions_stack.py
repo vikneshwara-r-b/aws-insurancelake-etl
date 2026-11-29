@@ -209,12 +209,55 @@ def test_failure_alerting_resources_in_every_environment(monkeypatch):
         template = Template.from_stack(make_step_functions_stack(monkeypatch, environment))
 
         template.resource_count_is('AWS::SQS::Queue', 1)
-        template.resource_count_is('AWS::CloudWatch::Alarm', 1)
+        # Trigger DLQ not empty, state machine failed, trigger Lambda errors
+        template.resource_count_is('AWS::CloudWatch::Alarm', 3)
         # Existing ETL notification topic plus the new failure alert topic
         template.resource_count_is('AWS::SNS::Topic', 2)
         template.has_resource_properties('AWS::SQS::Queue', {
             'QueueName': f'{environment.lower()}-insurancelake-etl-trigger-dlq',
         })
+
+
+def test_state_machine_failed_and_trigger_errors_alarms_notify_alert_topic(monkeypatch):
+    stack = make_step_functions_stack(monkeypatch)
+    template = Template.from_stack(stack)
+    machine_logical_id = list(template.find_resources('AWS::StepFunctions::StateMachine').keys())[0]
+    trigger_logical_id, _ = find_lambda_by_name(template, '-etl-trigger')
+    alert_topic_logical_id = [
+        logical_id for logical_id, topic in template.find_resources('AWS::SNS::Topic').items()
+        if topic['Properties'].get('TopicName') == 'dev-insurancelake-etl-failure-alerts'
+    ][0]
+    common_properties = {
+        'Statistic': 'Sum',
+        'Period': 60,
+        'DatapointsToAlarm': 1,
+        'Threshold': 1,
+        'ComparisonOperator': 'GreaterThanOrEqualToThreshold',
+        'TreatMissingData': 'notBreaching',
+        'AlarmActions': [ { 'Ref': alert_topic_logical_id } ],
+    }
+
+    template.has_resource_properties('AWS::CloudWatch::Alarm', {
+        **common_properties,
+        'AlarmName': 'dev-insurancelake-etl-state-machine-failed',
+        'Namespace': 'AWS/States',
+        'MetricName': 'ExecutionsFailed',
+        'Dimensions': [ { 'Name': 'StateMachineArn', 'Value': { 'Ref': machine_logical_id } } ],
+        'EvaluationPeriods': 1,
+    })
+    template.has_resource_properties('AWS::CloudWatch::Alarm', {
+        **common_properties,
+        'AlarmName': 'dev-insurancelake-etl-trigger-errors',
+        'Namespace': 'AWS/Lambda',
+        'MetricName': 'Errors',
+        'Dimensions': [ { 'Name': 'FunctionName', 'Value': { 'Ref': trigger_logical_id } } ],
+        # One error anywhere in five minutes keeps the alarm in ALARM across the asynchronous retries
+        'EvaluationPeriods': 5,
+    })
+    # No timed-out alarm: the state machine has no timeout, so ExecutionsTimedOut cannot occur
+    assert template.find_resources('AWS::CloudWatch::Alarm', {
+        'Properties': { 'MetricName': 'ExecutionsTimedOut' },
+    }) == {}
 
 
 def test_only_etl_trigger_has_dead_letter_queue(monkeypatch):
@@ -316,7 +359,7 @@ def test_missing_failure_alert_key_warns_and_still_synthesizes(monkeypatch):
     template = Template.from_stack(stack)
 
     assert template.find_resources('AWS::SNS::Subscription', { 'Properties': { 'Protocol': 'email' } }) == {}
-    template.resource_count_is('AWS::CloudWatch::Alarm', 1)
+    template.resource_count_is('AWS::CloudWatch::Alarm', 3)
     warnings = Annotations.from_stack(stack).find_warning('*', Match.string_like_regexp('.*failure_alert_email_parameter is missing.*'))
     assert len(warnings) == 1
 

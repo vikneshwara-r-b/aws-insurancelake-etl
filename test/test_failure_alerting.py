@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT-0
 import aws_cdk as cdk
 from aws_cdk.assertions import Template, Match
+import aws_cdk.aws_cloudwatch as cloudwatch
 import aws_cdk.aws_lambda as _lambda
 
 from lib.failure_alerting import FailureAlerting
@@ -136,6 +137,40 @@ def test_alarm_fires_on_any_visible_message_and_notifies_alert_topic():
         'DatapointsToAlarm': 1,
         'Threshold': 0,
         'ComparisonOperator': 'GreaterThanThreshold',
+        'TreatMissingData': 'notBreaching',
+        'AlarmActions': [ { 'Ref': stack.get_logical_id(failure_alerting.alert_topic.node.default_child) } ],
+    })
+
+
+def test_add_alarm_fires_on_one_datapoint_in_window_and_notifies_alert_topic():
+    stack, failure_alerting = make_stack()
+    metric = cloudwatch.Metric(
+        namespace='Test/Namespace',
+        metric_name='TestErrors',
+        period=cdk.Duration.minutes(1),
+        statistic=cloudwatch.Stats.SUM,
+    )
+    failure_alerting.add_alarm(
+        logical_id_suffix='TestAlarm',
+        alarm_name_suffix='test-errors',
+        alarm_description='Test alarm',
+        metric=metric,
+        evaluation_periods=5,
+    )
+    template = Template.from_stack(stack)
+
+    template.resource_count_is('AWS::CloudWatch::Alarm', 2)
+    template.has_resource_properties('AWS::CloudWatch::Alarm', {
+        'AlarmName': 'dev-insurancelake-test-errors',
+        'AlarmDescription': 'Test alarm',
+        'Namespace': 'Test/Namespace',
+        'MetricName': 'TestErrors',
+        'Statistic': 'Sum',
+        'Period': 60,
+        'EvaluationPeriods': 5,
+        'DatapointsToAlarm': 1,
+        'Threshold': 1,
+        'ComparisonOperator': 'GreaterThanOrEqualToThreshold',
         'TreatMissingData': 'notBreaching',
         'AlarmActions': [ { 'Ref': stack.get_logical_id(failure_alerting.alert_topic.node.default_child) } ],
     })
