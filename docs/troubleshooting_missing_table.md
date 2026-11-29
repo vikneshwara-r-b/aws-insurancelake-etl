@@ -1,20 +1,13 @@
 ---
-title: Troubleshooting a File with No Table
+title: Troubleshooting Missing Data
 parent: User Documentation
 nav_order: 9
 ---
-# Troubleshooting: a File Landed but No Table Appeared
-{: .no_toc }
+# Troubleshooting Missing Data After a Collect Bucket Upload
 
 This section shows how to find out what happened to a file uploaded to the Collect bucket when no
 data appears in the Cleanse or Consume tables. Every run of the pipeline is identified by an
 `execution_id`; the steps below find it, then use it in each place the pipeline records its work.
-
-## Contents
-{: .no_toc }
-
-* TOC
-{:toc}
 
 ## What You Need
 

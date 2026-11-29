@@ -177,7 +177,7 @@ If you'd like to get started quickly transforming some sample raw insurance data
 * Try out [loading your own data](https://aws-solutions-library-samples.github.io/aws-insurancelake-etl/loading_data#landing-source-data).
 * Try the [Quickstart with CI/CD](https://aws-solutions-library-samples.github.io/aws-insurancelake-etl/quickstart_cicd/).
 * Dive deeper with the included [user documentation](https://aws-solutions-library-samples.github.io/aws-insurancelake-etl/user_documentation/).
-* If a file lands but no table appears, follow the [troubleshooting guide](docs/troubleshooting_missing_table.md).
+* If data from a file uploaded to the Collect bucket does not appear in the Cleanse or Consume tables, follow [Troubleshooting Missing Data](docs/troubleshooting_missing_table.md).
 * Contact your AWS account team for a solution deep dive, workshops, or AWS Professional Services support.
 
 ## Deployment Validation
