@@ -178,6 +178,7 @@ If you'd like to get started quickly transforming some sample raw insurance data
 * Try the [Quickstart with CI/CD](https://aws-solutions-library-samples.github.io/aws-insurancelake-etl/quickstart_cicd/).
 * Dive deeper with the included [user documentation](https://aws-solutions-library-samples.github.io/aws-insurancelake-etl/user_documentation/).
 * If data from a file uploaded to the Collect bucket does not appear in the Cleanse or Consume tables, follow [Troubleshooting Missing Data](docs/troubleshooting_missing_table.md).
+* For why the ETL trigger handles failures the way it does, read the [design decision record](docs/decisions/0001-no-silent-trigger-failures.md).
 * Contact your AWS account team for a solution deep dive, workshops, or AWS Professional Services support.
 
 ## Deployment Validation
