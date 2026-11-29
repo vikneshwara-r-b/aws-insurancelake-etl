@@ -3,9 +3,6 @@
 These are captures of the unmodified baseline deployment (single account, us-east-2, Dev), taken
 before any code change. Account identifiers are masked.
 
-Two captures are still pending and will be added later: `b07` (CloudWatch alarms still 0 after the
-failure) and `b11` (`SFN_STATE_MACHINE_ARN` restored to its original value).
-
 Console times are shown in UTC+05:30 unless the capture says UTC.
 
 ## healthy-baseline/: a normal run end to end
@@ -37,10 +34,12 @@ There is no capture numbered 10.
 | `b04_cloudwatch_logs.png` | Log group `/aws/lambda/dev-insurancelake-etl-trigger`, filtered on `RuntimeError`: 3 events (06:54:02, 06:55:00, 06:57:09 UTC), each "Step Function StartExecution failed … (InvalidArn) … does-not-exist" | F3 |
 | `b05_dev-insurancelake-etl-state-machine_executions.png` | `dev-insurancelake-etl-state-machine` Executions: only the earlier claim run (started 11:24:19), no execution for the policy file | F3 |
 | `b06_dev-insurancelake-etl-job-audit_job_scan.png` | `dev-insurancelake-etl-job-audit` scan at 12:58:50: still 1 item, the earlier SUCCEEDED run | F3 |
+| `b07_cloudwatch_alarm_after_failure.png` | CloudWatch Alarms (0): "No alarms". The region and time are not visible in the capture | F4 |
 | `b08_dev-insurancelake-etl-notification-topic_subscriptions.png` | `dev-insurancelake-etl-notification-topic`: 1 subscription, protocol LAMBDA; no human subscriber | F4 |
 | `b09_collect_bucket_policy_data.png` | Collect bucket `PolicyData/` holds `syntheticgeneral-policy-data.csv` (10.0 MB) | F3 (file landed, no table) |
 | `b10_a_lambda_error_graph.png` | `dev-insurancelake-etl-trigger` monitoring: invocations sum 4, errors max 1, success rate min 0% | F3, F4 |
 | `b10_b_lambda_async_events.png` | Async events: Received sum 2, Dropped sum 1; Async delivery failures: no data | F3 (event dropped) |
+| `b11_restored_state_machine_arn.png` | `dev-insurancelake-etl-trigger` environment variables, last fetched 16:20:05: `SFN_STATE_MACHINE_ARN` restored to the state machine ARN | drill cleanup |
 
 Findings F3 and F4 are described in
 [../../review-baseline/aws-well-architected-review-report.md](../../review-baseline/aws-well-architected-review-report.md).
