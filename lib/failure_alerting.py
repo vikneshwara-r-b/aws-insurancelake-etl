@@ -1,0 +1,150 @@
+# SPDX-License-Identifier: MIT-0
+import aws_cdk as cdk
+from constructs import Construct
+import aws_cdk.aws_cloudwatch as cloudwatch
+import aws_cdk.aws_cloudwatch_actions as cloudwatch_actions
+import aws_cdk.aws_iam as iam
+import aws_cdk.aws_kms as kms
+import aws_cdk.aws_lambda as _lambda
+import aws_cdk.aws_sns as sns
+import aws_cdk.aws_sns_subscriptions as subscriptions
+import aws_cdk.aws_sqs as sqs
+
+# CDK context key for the optional alert email address, e.g. cdk deploy -c failure_alert_email=...
+# The address is never stored in the repository.
+FAILURE_ALERT_EMAIL_CONTEXT_KEY = 'failure_alert_email'
+
+
+class FailureAlerting(Construct):
+    def __init__(
+        self,
+        scope: Construct,
+        construct_id: str,
+        target_environment: str,
+        logical_id_prefix: str,
+        resource_name_prefix: str,
+        removal_policy: cdk.RemovalPolicy,
+    ):
+        """Dead-letter queue, alarm and alert topic so that a failed ETL trigger reaches a person
+
+        Creates a customer-managed KMS key used by both the queue and the topic. CloudWatch
+        alarms can only publish to an encrypted SNS topic when the key policy allows
+        cloudwatch.amazonaws.com to use the key, which is why the shared data lake key is
+        not reused.
+
+        Parameters
+        ----------
+        scope
+            Parent of this construct, usually the Step Functions stack
+        construct_id
+            The construct ID of this construct
+        target_environment
+            The target environment, used in names and logical IDs
+        logical_id_prefix
+            Prefix for logical IDs
+        resource_name_prefix
+            Prefix for physical resource names
+        removal_policy
+            Removal policy for the key and the queue
+        """
+        super().__init__(scope, construct_id)
+
+        stack = cdk.Stack.of(self)
+        name_prefix = f'{target_environment.lower()}-{resource_name_prefix}'
+        id_prefix = f'{target_environment}{logical_id_prefix}'
+        alarm_arn_pattern = f'arn:{stack.partition}:cloudwatch:{stack.region}:{stack.account}:alarm:*'
+
+        self.key = kms.Key(
+            self,
+            f'{id_prefix}FailureAlertingKey',
+            description='Encrypts the ETL trigger dead-letter queue and the ETL failure alert topic',
+            alias=f'alias/{name_prefix}-etl-failure-alerting',
+            enable_key_rotation=True,
+            removal_policy=removal_policy,
+        )
+        # Required for CloudWatch alarms to publish to a topic encrypted with this key
+        self.key.add_to_resource_policy(iam.PolicyStatement(
+            sid='AllowCloudWatchAlarmsToUseKeyForAlertTopic',
+            principals=[iam.ServicePrincipal('cloudwatch.amazonaws.com')],
+            actions=[
+                'kms:Decrypt',
+                'kms:GenerateDataKey*',
+            ],
+            resources=['*'],
+            conditions={
+                'StringEquals': {'aws:SourceAccount': stack.account},
+                'ArnLike': {'aws:SourceArn': alarm_arn_pattern},
+            },
+        ))
+
+        self.trigger_dlq = sqs.Queue(
+            self,
+            f'{id_prefix}EtlTriggerDeadLetterQueue',
+            queue_name=f'{name_prefix}-etl-trigger-dlq',
+            encryption=sqs.QueueEncryption.KMS,
+            encryption_master_key=self.key,
+            enforce_ssl=True,
+            retention_period=cdk.Duration.days(14),
+            removal_policy=removal_policy,
+        )
+
+        self.alert_topic = sns.Topic(
+            self,
+            f'{id_prefix}EtlFailureAlertTopic',
+            topic_name=f'{name_prefix}-etl-failure-alerts',
+            display_name='InsuranceLake ETL Failure Alerts',
+            master_key=self.key,
+            enforce_ssl=True,
+        )
+        # The SSL policy replaces the default topic policy, so allow CloudWatch alarms explicitly
+        self.alert_topic.add_to_resource_policy(iam.PolicyStatement(
+            sid='AllowCloudWatchAlarmsToPublish',
+            principals=[iam.ServicePrincipal('cloudwatch.amazonaws.com')],
+            actions=['sns:Publish'],
+            resources=[self.alert_topic.topic_arn],
+            conditions={
+                'StringEquals': {'aws:SourceAccount': stack.account},
+            },
+        ))
+
+        self.trigger_dlq_alarm = cloudwatch.Alarm(
+            self,
+            f'{id_prefix}EtlTriggerDeadLetterQueueAlarm',
+            alarm_name=f'{name_prefix}-etl-trigger-dlq-not-empty',
+            alarm_description=(
+                'An uploaded file could not start the ETL workflow after all retries. '
+                'The S3 event is in the ETL trigger dead-letter queue; fix the cause, then replay it.'
+            ),
+            metric=self.trigger_dlq.metric_approximate_number_of_messages_visible(
+                period=cdk.Duration.minutes(1),
+                statistic=cloudwatch.Stats.MAXIMUM,
+            ),
+            threshold=0,
+            comparison_operator=cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
+            evaluation_periods=1,
+            datapoints_to_alarm=1,
+            treat_missing_data=cloudwatch.TreatMissingData.NOT_BREACHING,
+        )
+        self.trigger_dlq_alarm.add_alarm_action(cloudwatch_actions.SnsAction(self.alert_topic))
+
+        alert_email = self.node.try_get_context(FAILURE_ALERT_EMAIL_CONTEXT_KEY)
+        if alert_email:
+            self.alert_topic.add_subscription(subscriptions.EmailSubscription(alert_email))
+        else:
+            cdk.Annotations.of(self).add_info(
+                f'No {FAILURE_ALERT_EMAIL_CONTEXT_KEY} context value; the failure alert topic has no '
+                'email subscription. Deploy with -c failure_alert_email=<address> to add one.'
+            )
+
+    def grant_dlq_send(self, function: _lambda.IFunction):
+        """Allows a Lambda function to write to the encrypted dead-letter queue
+
+        CDK grants only sqs:SendMessage when a dead-letter queue is attached; writing to a
+        queue encrypted with a customer-managed key also needs these KMS permissions.
+
+        Parameters
+        ----------
+        function
+            The Lambda function that uses the dead-letter queue
+        """
+        self.key.grant(function, 'kms:Decrypt', 'kms:GenerateDataKey')

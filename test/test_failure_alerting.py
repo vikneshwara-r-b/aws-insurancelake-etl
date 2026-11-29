@@ -1,0 +1,190 @@
+# SPDX-License-Identifier: MIT-0
+import aws_cdk as cdk
+from aws_cdk.assertions import Template, Match
+import aws_cdk.aws_lambda as _lambda
+
+from lib.failure_alerting import FailureAlerting, FAILURE_ALERT_EMAIL_CONTEXT_KEY
+
+# Placeholder endpoint; CDK passes it through unchanged. No address is stored in the repository.
+test_alert_email = 'failure-alert-endpoint-placeholder'
+
+
+def make_stack(context: dict = None):
+    app = cdk.App(context=context or {})
+    stack = cdk.Stack(app, 'FailureAlertingTestStack')
+    failure_alerting = FailureAlerting(
+        stack,
+        'FailureAlerting',
+        target_environment='Dev',
+        logical_id_prefix='InsuranceLake',
+        resource_name_prefix='insurancelake',
+        removal_policy=cdk.RemovalPolicy.DESTROY,
+    )
+    return stack, failure_alerting
+
+
+def get_att_arn(stack: cdk.Stack, construct) -> dict:
+    return { 'Fn::GetAtt': [ stack.get_logical_id(construct.node.default_child), 'Arn' ] }
+
+
+def test_dead_letter_queue_is_encrypted_with_own_key_and_keeps_messages_14_days():
+    stack, failure_alerting = make_stack()
+    template = Template.from_stack(stack)
+
+    template.resource_count_is('AWS::SQS::Queue', 1)
+    template.has_resource_properties('AWS::SQS::Queue', {
+        'QueueName': 'dev-insurancelake-etl-trigger-dlq',
+        'MessageRetentionPeriod': 14 * 24 * 60 * 60,
+        'KmsMasterKeyId': get_att_arn(stack, failure_alerting.key),
+    })
+
+
+def test_dead_letter_queue_policy_denies_requests_without_ssl():
+    stack, _ = make_stack()
+    template = Template.from_stack(stack)
+
+    template.has_resource_properties('AWS::SQS::QueuePolicy', {
+        'PolicyDocument': {
+            'Statement': Match.array_with([
+                Match.object_like({
+                    'Effect': 'Deny',
+                    'Action': 'sqs:*',
+                    'Condition': { 'Bool': { 'aws:SecureTransport': 'false' } },
+                }),
+            ]),
+        },
+    })
+
+
+def test_key_has_rotation_and_allows_cloudwatch_alarms():
+    stack, _ = make_stack()
+    template = Template.from_stack(stack)
+
+    template.resource_count_is('AWS::KMS::Key', 1)
+    template.has_resource_properties('AWS::KMS::Key', {
+        'EnableKeyRotation': True,
+        'KeyPolicy': {
+            'Statement': Match.array_with([
+                Match.object_like({
+                    'Sid': 'AllowCloudWatchAlarmsToUseKeyForAlertTopic',
+                    'Effect': 'Allow',
+                    'Principal': { 'Service': 'cloudwatch.amazonaws.com' },
+                    'Action': [ 'kms:Decrypt', 'kms:GenerateDataKey*' ],
+                    'Condition': {
+                        'StringEquals': { 'aws:SourceAccount': { 'Ref': 'AWS::AccountId' } },
+                        'ArnLike': { 'aws:SourceArn': Match.any_value() },
+                    },
+                }),
+            ]),
+        },
+    })
+
+
+def test_alert_topic_uses_own_key():
+    stack, failure_alerting = make_stack()
+    template = Template.from_stack(stack)
+
+    template.resource_count_is('AWS::SNS::Topic', 1)
+    template.has_resource_properties('AWS::SNS::Topic', {
+        'TopicName': 'dev-insurancelake-etl-failure-alerts',
+        'KmsMasterKeyId': get_att_arn(stack, failure_alerting.key),
+    })
+
+
+def test_alert_topic_policy_has_ssl_deny_and_cloudwatch_allow():
+    stack, _ = make_stack()
+    template = Template.from_stack(stack)
+
+    template.resource_count_is('AWS::SNS::TopicPolicy', 1)
+    template.has_resource_properties('AWS::SNS::TopicPolicy', {
+        'PolicyDocument': {
+            'Statement': Match.array_with([
+                Match.object_like({
+                    'Effect': 'Deny',
+                    'Action': 'sns:Publish',
+                    'Condition': { 'Bool': { 'aws:SecureTransport': 'false' } },
+                }),
+                Match.object_like({
+                    'Sid': 'AllowCloudWatchAlarmsToPublish',
+                    'Effect': 'Allow',
+                    'Action': 'sns:Publish',
+                    'Principal': { 'Service': 'cloudwatch.amazonaws.com' },
+                    'Condition': { 'StringEquals': { 'aws:SourceAccount': { 'Ref': 'AWS::AccountId' } } },
+                }),
+            ]),
+        },
+    })
+
+
+def test_alarm_fires_on_any_visible_message_and_notifies_alert_topic():
+    stack, failure_alerting = make_stack()
+    template = Template.from_stack(stack)
+
+    template.resource_count_is('AWS::CloudWatch::Alarm', 1)
+    template.has_resource_properties('AWS::CloudWatch::Alarm', {
+        'AlarmName': 'dev-insurancelake-etl-trigger-dlq-not-empty',
+        'Namespace': 'AWS/SQS',
+        'MetricName': 'ApproximateNumberOfMessagesVisible',
+        'Dimensions': [ {
+            'Name': 'QueueName',
+            'Value': { 'Fn::GetAtt': [ stack.get_logical_id(failure_alerting.trigger_dlq.node.default_child), 'QueueName' ] },
+        } ],
+        'Statistic': 'Maximum',
+        'Period': 60,
+        'EvaluationPeriods': 1,
+        'DatapointsToAlarm': 1,
+        'Threshold': 0,
+        'ComparisonOperator': 'GreaterThanThreshold',
+        'TreatMissingData': 'notBreaching',
+        'AlarmActions': [ { 'Ref': stack.get_logical_id(failure_alerting.alert_topic.node.default_child) } ],
+    })
+
+
+def test_no_email_subscription_without_context():
+    stack, _ = make_stack()
+    template = Template.from_stack(stack)
+
+    template.resource_count_is('AWS::SNS::Subscription', 0)
+
+
+def test_email_subscription_from_context():
+    stack, failure_alerting = make_stack({ FAILURE_ALERT_EMAIL_CONTEXT_KEY: test_alert_email })
+    template = Template.from_stack(stack)
+
+    template.resource_count_is('AWS::SNS::Subscription', 1)
+    template.has_resource_properties('AWS::SNS::Subscription', {
+        'Protocol': 'email',
+        'Endpoint': test_alert_email,
+        'TopicArn': { 'Ref': stack.get_logical_id(failure_alerting.alert_topic.node.default_child) },
+    })
+
+
+def test_grant_dlq_send_adds_kms_permissions_for_encrypted_queue():
+    stack, failure_alerting = make_stack()
+    function = _lambda.Function(
+        stack,
+        'TestFunction',
+        runtime=_lambda.Runtime.PYTHON_3_14,
+        handler='index.handler',
+        code=_lambda.Code.from_inline('def handler(event, context): pass'),
+        dead_letter_queue=failure_alerting.trigger_dlq,
+    )
+    failure_alerting.grant_dlq_send(function)
+    template = Template.from_stack(stack)
+
+    template.has_resource_properties('AWS::IAM::Policy', {
+        'PolicyDocument': {
+            'Statement': Match.array_with([
+                Match.object_like({
+                    'Effect': 'Allow',
+                    'Action': 'sqs:SendMessage',
+                    'Resource': get_att_arn(stack, failure_alerting.trigger_dlq),
+                }),
+                Match.object_like({
+                    'Effect': 'Allow',
+                    'Action': [ 'kms:Decrypt', 'kms:GenerateDataKey' ],
+                    'Resource': get_att_arn(stack, failure_alerting.key),
+                }),
+            ]),
+        },
+    })
