@@ -28,6 +28,10 @@ LINEAGE='lineage'
 # Name of an SSM String parameter in the target account that holds the failure alert email address;
 # resolved by CloudFormation at deploy time. Empty string means no email subscription.
 FAILURE_ALERT_EMAIL_PARAMETER = 'failure_alert_email_parameter'
+# Values of the owner and expires-on tags applied to every resource. Use a role or team name for the
+# owner, never a person or an email address. Empty string means the tag is not applied.
+TAG_OWNER = 'tag_owner'
+TAG_EXPIRES_ON = 'tag_expires_on'
 
 # Used in Automated Outputs
 VPC_ID = 'vpc_id'
@@ -107,6 +111,9 @@ def get_local_configuration(environment: str, local_mapping: dict = None) -> dic
                 # Resource names may only contain alphanumeric characters, hyphens, and cannot contain trailing hyphens.
                 # S3 bucket names from this application must be under the 63 character bucket name limit
                 RESOURCE_NAME_PREFIX: 'insurancelake',
+
+                TAG_OWNER: 'InsuranceLakePlatformEngineer',
+                TAG_EXPIRES_ON: 'never',
             },
             DEV: {
                 ACCOUNT_ID: active_account_id,
@@ -116,6 +123,9 @@ def get_local_configuration(environment: str, local_mapping: dict = None) -> dic
                 CODE_BRANCH: 'develop',
                 # The parameter must exist before deploying; set to '' to deploy without an email subscription
                 FAILURE_ALERT_EMAIL_PARAMETER: '/insurancelake/dev/etl/failure-alert-email',
+                TAG_OWNER: 'InsuranceLakePlatformEngineer',
+                # Date (YYYY-MM-DD) after which the Dev environment may be removed
+                TAG_EXPIRES_ON: '2026-12-31',
             },
             TEST: {
                 ACCOUNT_ID: active_account_id,
@@ -124,6 +134,8 @@ def get_local_configuration(environment: str, local_mapping: dict = None) -> dic
                 # VPC_CIDR: '10.10.0.0/22',
                 CODE_BRANCH: 'test',
                 FAILURE_ALERT_EMAIL_PARAMETER: '',
+                TAG_OWNER: 'InsuranceLakePlatformEngineer',
+                TAG_EXPIRES_ON: 'never',
             },
             PROD: {
                 ACCOUNT_ID: active_account_id,
@@ -132,6 +144,8 @@ def get_local_configuration(environment: str, local_mapping: dict = None) -> dic
                 # VPC_CIDR: '10.0.0.0/22',
                 CODE_BRANCH: 'main',
                 FAILURE_ALERT_EMAIL_PARAMETER: '',
+                TAG_OWNER: 'InsuranceLakePlatformEngineer',
+                TAG_EXPIRES_ON: 'never',
             }
         }
 

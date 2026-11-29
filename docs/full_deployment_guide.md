@@ -377,6 +377,8 @@ Before you deploy your resources, you must provide the manual variables and upon
     {: .warning }
     The `configuration.py` from the Infrastructure repository does not define `FAILURE_ALERT_EMAIL_PARAMETER`. After you copy it, add the constant definition and the per-environment values back. If the setting is missing, AWS CDK synthesis still succeeds but shows a warning, and failure alerts have no email subscription.
 
+    The same applies to `TAG_OWNER` and `TAG_EXPIRES_ON` (values of the `owner` and `expires-on` tags, per environment including `Deploy`): if they are missing, synthesis shows a warning and the tags are not applied; an empty value skips the tag without a warning.
+
     Example (only the added lines are shown):
 
     ```python
