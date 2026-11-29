@@ -20,7 +20,7 @@ from cdk_nag import NagSuppressions
 from .failure_alerting import FailureAlerting
 from .stack_import_helper import ImportedBuckets
 from .configuration import (
-    DEV, PROD, TEST, STATE_MACHINE, NOTIFICATION_TOPIC,
+    DEV, PROD, TEST, STATE_MACHINE, NOTIFICATION_TOPIC, FAILURE_ALERT_EMAIL_PARAMETER,
     get_logical_id_prefix, get_resource_name_prefix, get_environment_configuration,
 )
 
@@ -240,6 +240,7 @@ class StepFunctionsStack(cdk.Stack):
             logical_id_prefix=self.logical_id_prefix,
             resource_name_prefix=self.resource_name_prefix,
             removal_policy=self.removal_policy,
+            alert_email_parameter_name=self.mappings.get(FAILURE_ALERT_EMAIL_PARAMETER, ''),
         )
 
         trigger_function = self.lambda_function_for_etl(

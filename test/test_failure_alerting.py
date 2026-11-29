@@ -3,14 +3,14 @@ import aws_cdk as cdk
 from aws_cdk.assertions import Template, Match
 import aws_cdk.aws_lambda as _lambda
 
-from lib.failure_alerting import FailureAlerting, FAILURE_ALERT_EMAIL_CONTEXT_KEY
+from lib.failure_alerting import FailureAlerting
 
-# Placeholder endpoint; CDK passes it through unchanged. No address is stored in the repository.
-test_alert_email = 'failure-alert-endpoint-placeholder'
+# SSM parameter name only; the address itself lives in the target account, never in the repository
+test_alert_email_parameter_name = '/insurancelake/dev/etl/failure-alert-email'
 
 
-def make_stack(context: dict = None):
-    app = cdk.App(context=context or {})
+def make_stack(alert_email_parameter_name: str = ''):
+    app = cdk.App()
     stack = cdk.Stack(app, 'FailureAlertingTestStack')
     failure_alerting = FailureAlerting(
         stack,
@@ -19,6 +19,7 @@ def make_stack(context: dict = None):
         logical_id_prefix='InsuranceLake',
         resource_name_prefix='insurancelake',
         removal_policy=cdk.RemovalPolicy.DESTROY,
+        alert_email_parameter_name=alert_email_parameter_name,
     )
     return stack, failure_alerting
 
@@ -140,21 +141,29 @@ def test_alarm_fires_on_any_visible_message_and_notifies_alert_topic():
     })
 
 
-def test_no_email_subscription_without_context():
+def test_no_email_subscription_without_parameter_name():
     stack, _ = make_stack()
     template = Template.from_stack(stack)
 
     template.resource_count_is('AWS::SNS::Subscription', 0)
 
 
-def test_email_subscription_from_context():
-    stack, failure_alerting = make_stack({ FAILURE_ALERT_EMAIL_CONTEXT_KEY: test_alert_email })
+def test_email_subscription_reads_address_from_ssm_at_deploy_time():
+    stack, failure_alerting = make_stack(test_alert_email_parameter_name)
     template = Template.from_stack(stack)
+
+    ssm_parameters = {
+        logical_id: parameter for logical_id, parameter in template.find_parameters('*').items()
+        if parameter.get('Default') == test_alert_email_parameter_name
+    }
+    assert len(ssm_parameters) == 1, 'Expected one CloudFormation parameter for the alert email SSM parameter'
+    parameter_logical_id, parameter = list(ssm_parameters.items())[0]
+    assert parameter['Type'] == 'AWS::SSM::Parameter::Value<String>'
 
     template.resource_count_is('AWS::SNS::Subscription', 1)
     template.has_resource_properties('AWS::SNS::Subscription', {
         'Protocol': 'email',
-        'Endpoint': test_alert_email,
+        'Endpoint': { 'Ref': parameter_logical_id },
         'TopicArn': { 'Ref': stack.get_logical_id(failure_alerting.alert_topic.node.default_child) },
     })
 

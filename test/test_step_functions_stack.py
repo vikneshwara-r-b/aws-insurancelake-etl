@@ -277,3 +277,19 @@ def test_step_functions_stack_has_no_unsuppressed_cdk_nag_findings(monkeypatch):
 
         assert errors == [], f'{environment}: unsuppressed cdk-nag errors: {[str(e.entry.data) for e in errors]}'
         assert warnings == [], f'{environment}: unsuppressed cdk-nag warnings: {[str(w.entry.data) for w in warnings]}'
+
+
+def test_failure_alert_email_comes_from_ssm_parameter_in_dev_only(monkeypatch):
+    for environment, expected_email_subscriptions in [(DEV, 1), (TEST, 0), (PROD, 0)]:
+        template = Template.from_stack(make_step_functions_stack(monkeypatch, environment))
+
+        email_subscriptions = template.find_resources('AWS::SNS::Subscription', {
+            'Properties': { 'Protocol': 'email' },
+        })
+        assert len(email_subscriptions) == expected_email_subscriptions, environment
+
+        for subscription in email_subscriptions.values():
+            parameter_logical_id = subscription['Properties']['Endpoint']['Ref']
+            parameter = template.to_json()['Parameters'][parameter_logical_id]
+            assert parameter['Type'] == 'AWS::SSM::Parameter::Value<String>'
+            assert parameter['Default'] == '/insurancelake/dev/etl/failure-alert-email'

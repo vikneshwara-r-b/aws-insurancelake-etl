@@ -9,10 +9,7 @@ import aws_cdk.aws_lambda as _lambda
 import aws_cdk.aws_sns as sns
 import aws_cdk.aws_sns_subscriptions as subscriptions
 import aws_cdk.aws_sqs as sqs
-
-# CDK context key for the optional alert email address, e.g. cdk deploy -c failure_alert_email=...
-# The address is never stored in the repository.
-FAILURE_ALERT_EMAIL_CONTEXT_KEY = 'failure_alert_email'
+import aws_cdk.aws_ssm as ssm
 
 
 class FailureAlerting(Construct):
@@ -24,6 +21,7 @@ class FailureAlerting(Construct):
         logical_id_prefix: str,
         resource_name_prefix: str,
         removal_policy: cdk.RemovalPolicy,
+        alert_email_parameter_name: str = '',
     ):
         """Dead-letter queue, alarm and alert topic so that a failed ETL trigger reaches a person
 
@@ -46,6 +44,11 @@ class FailureAlerting(Construct):
             Prefix for physical resource names
         removal_policy
             Removal policy for the key and the queue
+        alert_email_parameter_name: optional
+            Name of an SSM String parameter in the target account that holds the alert email
+            address. CloudFormation reads it at deploy time, so manual and pipeline deploys use
+            the same value and no address is stored in the repository or the template. If empty,
+            the topic gets no email subscription.
         """
         super().__init__(scope, construct_id)
 
@@ -127,13 +130,12 @@ class FailureAlerting(Construct):
         )
         self.trigger_dlq_alarm.add_alarm_action(cloudwatch_actions.SnsAction(self.alert_topic))
 
-        alert_email = self.node.try_get_context(FAILURE_ALERT_EMAIL_CONTEXT_KEY)
-        if alert_email:
+        if alert_email_parameter_name:
+            alert_email = ssm.StringParameter.value_for_string_parameter(self, alert_email_parameter_name)
             self.alert_topic.add_subscription(subscriptions.EmailSubscription(alert_email))
         else:
             cdk.Annotations.of(self).add_info(
-                f'No {FAILURE_ALERT_EMAIL_CONTEXT_KEY} context value; the failure alert topic has no '
-                'email subscription. Deploy with -c failure_alert_email=<address> to add one.'
+                'No failure alert email parameter configured; the failure alert topic has no email subscription.'
             )
 
     def grant_dlq_send(self, function: _lambda.IFunction):

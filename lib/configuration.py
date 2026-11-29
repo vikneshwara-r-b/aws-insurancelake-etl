@@ -25,6 +25,9 @@ LOGICAL_ID_PREFIX = 'logical_id_prefix'
 RESOURCE_NAME_PREFIX = 'resource_name_prefix'
 CODE_BRANCH = 'code_branch'
 LINEAGE='lineage'
+# Name of an SSM String parameter in the target account that holds the failure alert email address;
+# resolved by CloudFormation at deploy time. Empty string means no email subscription.
+FAILURE_ALERT_EMAIL_PARAMETER = 'failure_alert_email_parameter'
 
 # Used in Automated Outputs
 VPC_ID = 'vpc_id'
@@ -111,6 +114,8 @@ def get_local_configuration(environment: str, local_mapping: dict = None) -> dic
                 LINEAGE: True,
                 # VPC_CIDR: '10.20.0.0/22',
                 CODE_BRANCH: 'develop',
+                # The parameter must exist before deploying; set to '' to deploy without an email subscription
+                FAILURE_ALERT_EMAIL_PARAMETER: '/insurancelake/dev/etl/failure-alert-email',
             },
             TEST: {
                 ACCOUNT_ID: active_account_id,
@@ -118,6 +123,7 @@ def get_local_configuration(environment: str, local_mapping: dict = None) -> dic
                 LINEAGE: True,
                 # VPC_CIDR: '10.10.0.0/22',
                 CODE_BRANCH: 'test',
+                FAILURE_ALERT_EMAIL_PARAMETER: '',
             },
             PROD: {
                 ACCOUNT_ID: active_account_id,
@@ -125,6 +131,7 @@ def get_local_configuration(environment: str, local_mapping: dict = None) -> dic
                 LINEAGE: True,
                 # VPC_CIDR: '10.0.0.0/22',
                 CODE_BRANCH: 'main',
+                FAILURE_ALERT_EMAIL_PARAMETER: '',
             }
         }
 
