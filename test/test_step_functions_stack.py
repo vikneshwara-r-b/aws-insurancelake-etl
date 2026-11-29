@@ -293,3 +293,36 @@ def test_failure_alert_email_comes_from_ssm_parameter_in_dev_only(monkeypatch):
             parameter = template.to_json()['Parameters'][parameter_logical_id]
             assert parameter['Type'] == 'AWS::SSM::Parameter::Value<String>'
             assert parameter['Default'] == '/insurancelake/dev/etl/failure-alert-email'
+
+
+def test_failure_alert_key_matches_configuration_constant():
+    import lib.step_functions_stack as step_functions_stack
+    assert step_functions_stack.FAILURE_ALERT_EMAIL_PARAMETER_KEY == configuration.FAILURE_ALERT_EMAIL_PARAMETER
+
+
+def test_missing_failure_alert_key_warns_and_still_synthesizes(monkeypatch):
+    # Simulates the full deployment guide step that copies the Infrastructure configuration.py,
+    # which has no failure alert key
+    import lib.step_functions_stack as step_functions_stack
+    original = step_functions_stack.get_environment_configuration
+
+    def configuration_without_failure_alert_key(environment, *args, **kwargs):
+        mappings = dict(original(environment, *args, **kwargs))
+        mappings.pop(configuration.FAILURE_ALERT_EMAIL_PARAMETER, None)
+        return mappings
+
+    monkeypatch.setattr(step_functions_stack, 'get_environment_configuration', configuration_without_failure_alert_key)
+    stack = make_step_functions_stack(monkeypatch, DEV)
+    template = Template.from_stack(stack)
+
+    assert template.find_resources('AWS::SNS::Subscription', { 'Properties': { 'Protocol': 'email' } }) == {}
+    template.resource_count_is('AWS::CloudWatch::Alarm', 1)
+    warnings = Annotations.from_stack(stack).find_warning('*', Match.string_like_regexp('.*failure_alert_email_parameter is missing.*'))
+    assert len(warnings) == 1
+
+
+def test_explicitly_empty_failure_alert_parameter_does_not_warn(monkeypatch):
+    stack = make_step_functions_stack(monkeypatch, TEST)
+
+    warnings = Annotations.from_stack(stack).find_warning('*', Match.string_like_regexp('.*failure_alert_email_parameter.*'))
+    assert warnings == []

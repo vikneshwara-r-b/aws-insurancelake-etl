@@ -375,7 +375,7 @@ Before you deploy your resources, you must provide the manual variables and upon
 1. In the `configuration.py` in the ETL repository, set `FAILURE_ALERT_EMAIL_PARAMETER` for each environment. The value is the **name** of an AWS Systems Manager Parameter Store `String` parameter that holds the email address for ETL failure alerts (the ETL trigger dead-letter queue alarm). CloudFormation reads the parameter in the target account at deployment time, so the address is not stored in the repository, and manual deployments and the CI/CD pipeline use the same value. An empty value means no email subscription.
 
     {: .warning }
-    The `configuration.py` from the Infrastructure repository does not define `FAILURE_ALERT_EMAIL_PARAMETER`. After you copy it, add the constant definition and the per-environment values back, or AWS CDK synthesis of the ETL stacks fails.
+    The `configuration.py` from the Infrastructure repository does not define `FAILURE_ALERT_EMAIL_PARAMETER`. After you copy it, add the constant definition and the per-environment values back. If the setting is missing, AWS CDK synthesis still succeeds but shows a warning, and failure alerts have no email subscription.
 
     Example (only the added lines are shown):
 

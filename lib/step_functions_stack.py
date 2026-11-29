@@ -20,9 +20,14 @@ from cdk_nag import NagSuppressions
 from .failure_alerting import FailureAlerting
 from .stack_import_helper import ImportedBuckets
 from .configuration import (
-    DEV, PROD, TEST, STATE_MACHINE, NOTIFICATION_TOPIC, FAILURE_ALERT_EMAIL_PARAMETER,
+    DEV, PROD, TEST, STATE_MACHINE, NOTIFICATION_TOPIC,
     get_logical_id_prefix, get_resource_name_prefix, get_environment_configuration,
 )
+
+# Same value as configuration.FAILURE_ALERT_EMAIL_PARAMETER, defined here on purpose: the full
+# deployment guide copies the Infrastructure repository's configuration.py over this repository's,
+# and that copy does not define the constant. Reading the key here keeps synthesis working.
+FAILURE_ALERT_EMAIL_PARAMETER_KEY = 'failure_alert_email_parameter'
 
 
 class StepFunctionsStack(cdk.Stack):
@@ -233,6 +238,17 @@ class StepFunctionsStack(cdk.Stack):
 
 
         # Failed asynchronous invocations of the trigger go to a dead-letter queue and raise an alarm
+        alert_email_parameter_name = self.mappings.get(FAILURE_ALERT_EMAIL_PARAMETER_KEY)
+        if alert_email_parameter_name is None:
+            # Key missing (not set to ''): most likely a configuration.py copied from the
+            # Infrastructure repository. Deploy without email, but say so loudly.
+            cdk.Annotations.of(self).add_warning(
+                f'{FAILURE_ALERT_EMAIL_PARAMETER_KEY} is missing from the {target_environment} configuration; '
+                'ETL failure alerts will have no email subscription. Add it to lib/configuration.py '
+                "(use '' to opt out explicitly)."
+            )
+            alert_email_parameter_name = ''
+
         failure_alerting = FailureAlerting(
             self,
             f'{target_environment}{self.logical_id_prefix}EtlFailureAlerting',
@@ -240,7 +256,7 @@ class StepFunctionsStack(cdk.Stack):
             logical_id_prefix=self.logical_id_prefix,
             resource_name_prefix=self.resource_name_prefix,
             removal_policy=self.removal_policy,
-            alert_email_parameter_name=self.mappings.get(FAILURE_ALERT_EMAIL_PARAMETER, ''),
+            alert_email_parameter_name=alert_email_parameter_name,
         )
 
         trigger_function = self.lambda_function_for_etl(
