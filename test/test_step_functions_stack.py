@@ -266,18 +266,13 @@ def test_etl_trigger_role_can_use_dead_letter_queue_and_describe_executions(monk
 
 
 def test_step_functions_stack_has_no_unsuppressed_cdk_nag_findings(monkeypatch):
-    # AwsSolutions-L1 (latest Lambda runtime) depends on the installed aws-cdk-lib version, not on
-    # this code: newer aws-cdk-lib releases know newer Python runtimes than the stack uses. It is
-    # excluded here so the test checks the findings this repository controls.
+    # AwsSolutions-L1 (latest Lambda runtime) depends on the installed aws-cdk-lib version;
+    # requirements.txt pins aws-cdk-lib below the release that adds a newer Python runtime.
     for environment in [DEV, TEST, PROD]:
         stack = make_step_functions_stack(monkeypatch, environment)
         cdk.Aspects.of(stack).add(AwsSolutionsChecks())
 
-        errors = [
-            error for error in Annotations.from_stack(stack).find_error(
-                '*', Match.string_like_regexp('AwsSolutions-.*'))
-            if 'AwsSolutions-L1' not in str(error.entry.data)
-        ]
+        errors = Annotations.from_stack(stack).find_error('*', Match.string_like_regexp('AwsSolutions-.*'))
         warnings = Annotations.from_stack(stack).find_warning('*', Match.string_like_regexp('AwsSolutions-.*'))
 
         assert errors == [], f'{environment}: unsuppressed cdk-nag errors: {[str(e.entry.data) for e in errors]}'
