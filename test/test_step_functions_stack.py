@@ -1,5 +1,6 @@
 # Copyright Amazon.com and its affiliates; all rights reserved. This file is Amazon Web Services Content and may not be duplicated or distributed without permission.
 # SPDX-License-Identifier: MIT-0
+import json
 import pytest
 import aws_cdk as cdk
 from aws_cdk.assertions import Annotations, Template, Match
@@ -323,7 +324,8 @@ def test_step_functions_stack_has_no_unsuppressed_cdk_nag_findings(monkeypatch):
 
 
 def test_failure_alert_email_comes_from_ssm_parameter_in_dev_only(monkeypatch):
-    for environment, expected_email_subscriptions in [(DEV, 1), (TEST, 0), (PROD, 0)]:
+    # Dev: the failure alert topic, plus FAILED messages from the ETL notification topic
+    for environment, expected_email_subscriptions in [(DEV, 2), (TEST, 0), (PROD, 0)]:
         template = Template.from_stack(make_step_functions_stack(monkeypatch, environment))
 
         email_subscriptions = template.find_resources('AWS::SNS::Subscription', {
@@ -336,6 +338,52 @@ def test_failure_alert_email_comes_from_ssm_parameter_in_dev_only(monkeypatch):
             parameter = template.to_json()['Parameters'][parameter_logical_id]
             assert parameter['Type'] == 'AWS::SSM::Parameter::Value<String>'
             assert parameter['Default'] == '/insurancelake/dev/etl/failure-alert-email'
+
+
+def test_failed_etl_notifications_reach_alert_email_and_successes_do_not(monkeypatch):
+    template = Template.from_stack(make_step_functions_stack(monkeypatch))
+    topics = template.find_resources('AWS::SNS::Topic')
+    notification_topic_logical_id = [
+        logical_id for logical_id, topic in topics.items()
+        if topic['Properties'].get('TopicName') == 'dev-insurancelake-etl-notification-topic'
+    ][0]
+    alert_topic_logical_id = [
+        logical_id for logical_id, topic in topics.items()
+        if topic['Properties'].get('TopicName') == 'dev-insurancelake-etl-failure-alerts'
+    ][0]
+
+    # The state machine publishes status=FAILED or status=SUCCEEDED; only FAILED goes to the email
+    template.has_resource_properties('AWS::SNS::Subscription', {
+        'Protocol': 'email',
+        'TopicArn': { 'Ref': notification_topic_logical_id },
+        'FilterPolicy': { 'status': [ 'FAILED' ] },
+    })
+    # The failure alert topic email stays unfiltered, and the dependency Lambda still gets successes
+    template.has_resource_properties('AWS::SNS::Subscription', {
+        'Protocol': 'email',
+        'TopicArn': { 'Ref': alert_topic_logical_id },
+        'FilterPolicy': Match.absent(),
+    })
+    template.has_resource_properties('AWS::SNS::Subscription', {
+        'Protocol': 'lambda',
+        'TopicArn': { 'Ref': notification_topic_logical_id },
+        'FilterPolicy': { 'status': [ 'SUCCEEDED' ] },
+    })
+
+    # One CloudFormation parameter for the address, shared by both email subscriptions
+    ssm_parameters = [
+        logical_id for logical_id, parameter in template.find_parameters('*').items()
+        if parameter.get('Default') == '/insurancelake/dev/etl/failure-alert-email'
+    ]
+    assert len(ssm_parameters) == 1
+
+
+def test_state_machine_publishes_status_attribute_used_by_email_filter(monkeypatch):
+    template = Template.from_stack(make_step_functions_stack(monkeypatch))
+    definition = json.dumps(list(template.find_resources('AWS::StepFunctions::StateMachine').values())[0])
+
+    assert '\\"MessageAttributes\\":{\\"status\\":{\\"DataType\\":\\"String\\",\\"StringValue\\":\\"FAILED\\"}}' \
+        in definition
 
 
 def test_failure_alert_key_matches_configuration_constant():

@@ -359,6 +359,13 @@ class StepFunctionsStack(cdk.Stack):
                 }
             )
         )
+        # Failed workflows also reach a person: the alert email address, for FAILED messages only
+        failure_alerting.subscribe_alert_email(
+            notification_topic,
+            filter_policy={
+                'status': sns.SubscriptionFilter.string_filter(allowlist=['FAILED']),
+            },
+        )
 
 
         cdk.CfnOutput(

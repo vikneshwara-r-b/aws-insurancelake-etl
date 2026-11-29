@@ -3,6 +3,7 @@ import aws_cdk as cdk
 from aws_cdk.assertions import Template, Match
 import aws_cdk.aws_cloudwatch as cloudwatch
 import aws_cdk.aws_lambda as _lambda
+import aws_cdk.aws_sns as sns
 
 from lib.failure_alerting import FailureAlerting
 
@@ -201,6 +202,39 @@ def test_email_subscription_reads_address_from_ssm_at_deploy_time():
         'Endpoint': { 'Ref': parameter_logical_id },
         'TopicArn': { 'Ref': stack.get_logical_id(failure_alerting.alert_topic.node.default_child) },
     })
+
+
+def test_subscribe_alert_email_adds_filtered_subscription_with_one_ssm_parameter():
+    stack, failure_alerting = make_stack(test_alert_email_parameter_name)
+    other_topic = sns.Topic(stack, 'OtherTopic')
+    failure_alerting.subscribe_alert_email(
+        other_topic,
+        filter_policy={ 'status': sns.SubscriptionFilter.string_filter(allowlist=['FAILED']) },
+    )
+    template = Template.from_stack(stack)
+
+    ssm_parameters = [
+        logical_id for logical_id, parameter in template.find_parameters('*').items()
+        if parameter.get('Default') == test_alert_email_parameter_name
+    ]
+    assert len(ssm_parameters) == 1, 'Both subscriptions should share one CloudFormation parameter'
+
+    template.resource_count_is('AWS::SNS::Subscription', 2)
+    template.has_resource_properties('AWS::SNS::Subscription', {
+        'Protocol': 'email',
+        'Endpoint': { 'Ref': ssm_parameters[0] },
+        'TopicArn': { 'Ref': stack.get_logical_id(other_topic.node.default_child) },
+        'FilterPolicy': { 'status': [ 'FAILED' ] },
+    })
+
+
+def test_subscribe_alert_email_does_nothing_without_parameter_name():
+    stack, failure_alerting = make_stack()
+    other_topic = sns.Topic(stack, 'OtherTopic')
+    failure_alerting.subscribe_alert_email(other_topic)
+    template = Template.from_stack(stack)
+
+    template.resource_count_is('AWS::SNS::Subscription', 0)
 
 
 def test_grant_dlq_send_adds_kms_permissions_for_encrypted_queue():

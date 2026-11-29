@@ -140,7 +140,7 @@ If you'd like to get started quickly transforming some sample raw insurance data
     - Wait approximately 4 minutes for deployment to finish.
 1. Review and accept IAM credential creation for the Step Functions stack.
     - Wait approximately 4 minutes for deployment of Step Functions and Athena Helper stacks to finish.
-1. Confirm the subscription in the email sent by AWS Notifications to the address in the parameter. Failure alerts are delivered only after the subscription is confirmed.
+1. Confirm both subscriptions in the emails sent by AWS Notifications to the address in the parameter: one for the failure alert topic, and one for FAILED messages from the ETL notification topic. Failure alerts are delivered only after the subscriptions are confirmed.
 
 ### Try out the ETL Process
 

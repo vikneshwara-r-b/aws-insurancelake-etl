@@ -57,6 +57,7 @@ class FailureAlerting(Construct):
         id_prefix = f'{target_environment}{logical_id_prefix}'
         self._name_prefix = name_prefix
         self._id_prefix = id_prefix
+        self._alert_email_parameter_name = alert_email_parameter_name
         alarm_arn_pattern = f'arn:{stack.partition}:cloudwatch:{stack.region}:{stack.account}:alarm:*'
 
         self.key = kms.Key(
@@ -133,12 +134,30 @@ class FailureAlerting(Construct):
         self.trigger_dlq_alarm.add_alarm_action(cloudwatch_actions.SnsAction(self.alert_topic))
 
         if alert_email_parameter_name:
-            alert_email = ssm.StringParameter.value_for_string_parameter(self, alert_email_parameter_name)
-            self.alert_topic.add_subscription(subscriptions.EmailSubscription(alert_email))
+            self.subscribe_alert_email(self.alert_topic)
         else:
             cdk.Annotations.of(self).add_info(
                 'No failure alert email parameter configured; the failure alert topic has no email subscription.'
             )
+
+    def subscribe_alert_email(self, topic: sns.ITopic, filter_policy: dict = None):
+        """Subscribes the alert email address to a topic, if an address parameter is configured
+
+        The address is read from the same SSM parameter at deploy time; CloudFormation gets one
+        parameter for it however many topics are subscribed. Does nothing when no parameter name
+        is configured (Test and Prod by default).
+
+        Parameters
+        ----------
+        topic
+            The topic to subscribe the alert email address to
+        filter_policy: optional
+            SNS subscription filter policy on message attributes; without one, every message is sent
+        """
+        if not self._alert_email_parameter_name:
+            return
+        alert_email = ssm.StringParameter.value_for_string_parameter(self, self._alert_email_parameter_name)
+        topic.add_subscription(subscriptions.EmailSubscription(alert_email, filter_policy=filter_policy))
 
     def add_alarm(
         self,
