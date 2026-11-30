@@ -3,6 +3,7 @@
 import pytest
 from moto import mock_aws
 import boto3
+import botocore
 import logging
 from datetime import datetime, timedelta
 import json
@@ -331,3 +332,132 @@ def test_record_etl_jon_run_logs_no_table(monkeypatch, caplog):
         lambda_handler.record_etl_job_run(test_table_name, item)
 
     assert e_info.match('ResourceNotFoundException'), 'Expected Boto3 Client Error not raised'
+
+class FakeStepFunctions:
+    """Minimal stateful Step Functions client for duplicate-handling tests
+
+    Follows the documented StartExecution behavior for STANDARD workflows: a name that
+    already exists returns ExecutionAlreadyExists unless the input is identical. The
+    handler always sends a new execution_id, so inputs never match.
+    """
+    def __init__(self, start_error_code: str = None, describe_error_code: str = None):
+        self.executions = {}
+        self.start_error_code = start_error_code
+        self.describe_error_code = describe_error_code
+        self.describe_calls = []
+
+    @staticmethod
+    def _client_error(code: str, operation: str):
+        return botocore.exceptions.ClientError({ 'Error': { 'Code': code, 'Message': code } }, operation)
+
+    def start_execution(self, stateMachineArn: str, name: str, input: str):
+        if self.start_error_code:
+            raise self._client_error(self.start_error_code, 'StartExecution')
+        execution_arn = stateMachineArn.replace(':stateMachine:', ':execution:') + ':' + name
+        if execution_arn in self.executions and self.executions[execution_arn] != input:
+            raise self._client_error('ExecutionAlreadyExists', 'StartExecution')
+        self.executions[execution_arn] = input
+        return { 'executionArn': execution_arn, 'startDate': '2023-01-01 23:00:00' }
+
+    def describe_execution(self, executionArn: str):
+        self.describe_calls.append(executionArn)
+        if self.describe_error_code:
+            raise self._client_error(self.describe_error_code, 'DescribeExecution')
+        return { 'executionArn': executionArn, 'input': self.executions[executionArn] }
+
+
+def make_mock_boto3_client(fake_sfn: FakeStepFunctions):
+    def client(name: str):
+        if name == 'stepfunctions':
+            return fake_sfn
+        return mock_boto3_client(name)
+    return client
+
+
+def make_event(key: str, event_time: str = test_event_time) -> dict:
+    return {
+        'Records': [{
+            'eventTime': event_time,
+            's3': {
+                'bucket': { 'name': 'test-bucket', 'arn': test_source_bucket_arn },
+                'object': { 'key': key }
+            },
+            'userIdentity': { 'principalId': 'testuser' },
+            'requestParameters': { 'sourceIPAddress': 'testipaddress'},
+        }]
+    }
+
+
+@pytest.fixture
+def recorded_items(monkeypatch):
+    items = []
+    monkeypatch.setattr(lambda_handler, 'record_etl_job_run', lambda table_name, item: items.append(item))
+    monkeypatch.setenv('DYNAMODB_TABLE_NAME', test_table_name)
+    monkeypatch.setenv('SFN_STATE_MACHINE_ARN', test_state_machine_arn)
+    monkeypatch.setenv('GLUE_SCRIPTS_BUCKET_NAME', test_scripts_bucket)
+    return items
+
+
+def test_handler_duplicate_event_returns_200_without_new_audit_item(monkeypatch, caplog, recorded_items):
+    fake_sfn = FakeStepFunctions()
+    monkeypatch.setattr(lambda_handler.boto3, 'client', make_mock_boto3_client(fake_sfn))
+    event = make_event('level1/level2/test-file.csv')
+
+    first = lambda_handler.lambda_handler(event, test_context)
+    assert first['statusCode'] == 200
+    assert len(recorded_items) == 1
+
+    # S3 delivers the same event again
+    with caplog.at_level(logging.WARNING):
+        second = lambda_handler.lambda_handler(event, test_context)
+
+    assert second['statusCode'] == 200
+    assert 'Duplicate event' in second['body']
+    assert len(recorded_items) == 1, 'Duplicate event must not write a second audit item'
+    assert caplog.text.find('Duplicate event for level1/level2/test-file.csv') != -1
+    assert fake_sfn.describe_calls == [
+        f'arn:aws:states:{mock_region}:{mock_account_id}:execution:{test_state_machine_name}:test-filecsv-20230101233000000000'
+    ]
+
+
+def test_handler_same_file_name_different_folder_same_millisecond_raises(monkeypatch, recorded_items):
+    fake_sfn = FakeStepFunctions()
+    monkeypatch.setattr(lambda_handler.boto3, 'client', make_mock_boto3_client(fake_sfn))
+
+    first = lambda_handler.lambda_handler(make_event('sourcea/table1/data.csv'), test_context)
+    assert first['statusCode'] == 200
+
+    # Same base file name and event time, different folder: execution names collide,
+    # but this is a different object and must not be dropped as a duplicate
+    with pytest.raises(RuntimeError) as e_info:
+        lambda_handler.lambda_handler(make_event('sourceb/table2/data.csv'), test_context)
+
+    assert e_info.match('ExecutionAlreadyExists')
+    assert len(recorded_items) == 1
+
+
+def test_handler_other_client_error_raises(monkeypatch, recorded_items):
+    fake_sfn = FakeStepFunctions(start_error_code='InvalidArn')
+    monkeypatch.setattr(lambda_handler.boto3, 'client', make_mock_boto3_client(fake_sfn))
+
+    with pytest.raises(RuntimeError) as e_info:
+        lambda_handler.lambda_handler(make_event('level1/level2/test-file.csv'), test_context)
+
+    assert e_info.match('InvalidArn')
+    assert fake_sfn.describe_calls == [], 'Only ExecutionAlreadyExists should trigger the duplicate check'
+    assert recorded_items == []
+
+
+def test_handler_duplicate_check_failure_raises(monkeypatch, recorded_items):
+    fake_sfn = FakeStepFunctions(describe_error_code='AccessDeniedException')
+    monkeypatch.setattr(lambda_handler.boto3, 'client', make_mock_boto3_client(fake_sfn))
+    event = make_event('level1/level2/test-file.csv')
+
+    lambda_handler.lambda_handler(event, test_context)
+
+    # If the existing execution cannot be checked, fail safe: raise so the event reaches the DLQ
+    with pytest.raises(RuntimeError) as e_info:
+        lambda_handler.lambda_handler(event, test_context)
+
+    assert e_info.match('ExecutionAlreadyExists')
+    assert len(recorded_items) == 1

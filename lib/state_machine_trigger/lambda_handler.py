@@ -82,6 +82,54 @@ def dependency_job_lookback(audit_table_name: str, source_key: str, lookback: st
     return result['Count'] > 0
 
 
+def is_duplicate_execution(
+    sfn_client,
+    sfn_arn: str,
+    execution_name: str,
+    source_bucket_name: str,
+    object_file_dir: str,
+    object_base_file_name: str,
+) -> bool:
+    """Check whether an existing execution with the same name was started for the same S3 object.
+
+    S3 can deliver the same event more than once. The execution name is built from the base
+    file name and the event time only, so a different object (same base file name in another
+    folder, same millisecond) can also collide. Only a true duplicate is treated as success.
+
+    Parameters
+    ----------
+    sfn_client
+        Boto3 Step Functions client
+    sfn_arn
+        ARN of the state machine
+    execution_name
+        Name of the execution that already exists
+    source_bucket_name
+        Bucket of the current event
+    object_file_dir
+        Folder of the current object
+    object_base_file_name
+        Base file name of the current object
+
+    Returns
+    -------
+    bool
+        True only if the existing execution was started for the same bucket, folder and file
+    """
+    execution_arn = sfn_arn.replace(':stateMachine:', ':execution:', 1) + ':' + execution_name
+    try:
+        existing_input = json.loads(sfn_client.describe_execution(executionArn=execution_arn)['input'])
+    except (botocore.exceptions.ClientError, KeyError, ValueError) as error:
+        logger.error(f'Could not describe existing execution {execution_arn}: {error}')
+        return False
+
+    return (
+        existing_input.get('source_bucketname') == source_bucket_name
+        and existing_input.get('source_path') == object_file_dir
+        and existing_input.get('base_file_name') == object_base_file_name
+    )
+
+
 def lambda_handler(event: dict, _) -> dict:
     """Lambda function's entry point. This function receives a PutObject event
     from S3, prepares Step Function State machine inputs, logs the job start in
@@ -218,6 +266,25 @@ def lambda_handler(event: dict, _) -> dict:
             )
             logger.debug(f'SFN Reponse: {sfn_response}')
         except botocore.exceptions.ClientError as error:
+            already_exists = error.response.get('Error', {}).get('Code') == 'ExecutionAlreadyExists'
+            if already_exists and is_duplicate_execution(
+                sfn_client,
+                sfn_arn,
+                execution_name,
+                source_bucket_name,
+                object_file_dir,
+                object_base_file_name,
+            ):
+                # Duplicate S3 event delivery: the execution for this object already exists.
+                # Do not write a new audit item; a new execution_id would not match the execution.
+                logger.warning(
+                    f'Duplicate event for {object_full_path}; '
+                    f'execution {execution_name} already started, nothing to do'
+                )
+                return {
+                    'statusCode': 200,
+                    'body': json.dumps('Duplicate event ignored; execution already started')
+                }
             raise RuntimeError(f'Step Function StartExecution failed: {error}')
         status = 'STARTED'
         return_message = f'Step function triggered successfully'

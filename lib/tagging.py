@@ -11,6 +11,19 @@ COST_CENTER = 'COST_CENTER'
 TAG_ENVIRONMENT = 'TAG_ENVIRONMENT'
 TEAM = 'TEAM'
 APPLICATION = 'APPLICATION'
+OWNER = 'OWNER'
+EXPIRES_ON = 'EXPIRES_ON'
+
+# Same values as configuration.TAG_OWNER and configuration.TAG_EXPIRES_ON, defined here on purpose: the
+# full deployment guide copies the Infrastructure repository's configuration.py over this repository's,
+# and that copy does not define them. Reading the keys here keeps synthesis working.
+OWNER_CONFIGURATION_KEY = 'tag_owner'
+EXPIRES_ON_CONFIGURATION_KEY = 'tag_expires_on'
+# Tags whose values come from the environment configuration, and the configuration key for each
+CONFIGURED_TAGS = {
+    OWNER: OWNER_CONFIGURATION_KEY,
+    EXPIRES_ON: EXPIRES_ON_CONFIGURATION_KEY,
+}
 
 
 def tag(stack: cdk.Stack, target_environment: str):
@@ -25,6 +38,19 @@ def tag(stack: cdk.Stack, target_environment: str):
     cdk.Tags.of(stack).add(*get_tag(TAG_ENVIRONMENT, target_environment))
     cdk.Tags.of(stack).add(*get_tag(TEAM, target_environment))
     cdk.Tags.of(stack).add(*get_tag(APPLICATION, target_environment))
+
+    for tag_name, configuration_key in CONFIGURED_TAGS.items():
+        tag_key, tag_value = get_tag(tag_name, target_environment)
+        if tag_value is None:
+            # Key missing (not set to ''): most likely a configuration.py copied from the
+            # Infrastructure repository. Synthesize without the tag, but say so.
+            cdk.Annotations.of(stack).add_warning(
+                f'{configuration_key} is missing from the {target_environment} configuration; '
+                f'the {tag_key} tag is not applied. Add it to lib/configuration.py '
+                "(use '' to opt out explicitly)."
+            )
+        elif tag_value:
+            cdk.Tags.of(stack).add(tag_key, tag_value)
 
 
 def get_tag(tag_name: str, target_environment: str) -> dict:
@@ -43,7 +69,8 @@ def get_tag(tag_name: str, target_environment: str) -> dict:
     Returns
     -------
     dict
-        key, value pair for each tag and tag value
+        key, value pair for each tag and tag value; for OWNER and EXPIRES_ON the value comes from
+        the environment configuration and is None if the configuration does not define it
     """
     mapping = get_all_configurations()
     if target_environment not in mapping:
@@ -67,6 +94,14 @@ def get_tag(tag_name: str, target_environment: str) -> dict:
         APPLICATION: [
             f'{resource_name_prefix}:application',
             f'{logical_id_prefix}Etl',
+        ],
+        OWNER: [
+            f'{resource_name_prefix}:owner',
+            mapping[target_environment].get(OWNER_CONFIGURATION_KEY),
+        ],
+        EXPIRES_ON: [
+            f'{resource_name_prefix}:expires-on',
+            mapping[target_environment].get(EXPIRES_ON_CONFIGURATION_KEY),
         ],
     }
     if tag_name not in tag_map:

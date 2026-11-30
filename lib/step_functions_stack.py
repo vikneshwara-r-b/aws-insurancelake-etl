@@ -3,6 +3,7 @@
 import os
 import aws_cdk as cdk
 from constructs import Construct
+import aws_cdk.aws_cloudwatch as cloudwatch
 import aws_cdk.aws_dynamodb as dynamodb
 import aws_cdk.aws_logs as logs
 import aws_cdk.aws_glue as glue
@@ -12,15 +13,25 @@ import aws_cdk.aws_s3 as s3
 import aws_cdk.aws_s3_notifications as s3_notifications
 import aws_cdk.aws_sns as sns
 import aws_cdk.aws_sns_subscriptions as subscriptions
+import aws_cdk.aws_sqs as sqs
 import aws_cdk.aws_stepfunctions as stepfunctions
 import aws_cdk.aws_stepfunctions_tasks as stepfunctions_tasks
 from cdk_nag import NagSuppressions
 
+from .failure_alerting import FailureAlerting
 from .stack_import_helper import ImportedBuckets
 from .configuration import (
     DEV, PROD, TEST, STATE_MACHINE, NOTIFICATION_TOPIC,
     get_logical_id_prefix, get_resource_name_prefix, get_environment_configuration,
 )
+
+# Same value as configuration.FAILURE_ALERT_EMAIL_PARAMETER, defined here on purpose: the full
+# deployment guide copies the Infrastructure repository's configuration.py over this repository's,
+# and that copy does not define the constant. Reading the key here keeps synthesis working.
+FAILURE_ALERT_EMAIL_PARAMETER_KEY = 'failure_alert_email_parameter'
+
+# Failure playbook linked from the alarm descriptions, relative to the repository root
+TROUBLESHOOTING_GUIDE_PATH = 'docs/troubleshooting_missing_table.md'
 
 
 class StepFunctionsStack(cdk.Stack):
@@ -84,6 +95,7 @@ class StepFunctionsStack(cdk.Stack):
             topic_name=f'{target_environment.lower()}-{self.resource_name_prefix}-etl-notification-topic',
             display_name='InsuranceLake ETL Notifications Topic',
             master_key=self.buckets.s3_kms_key,
+            enforce_ssl=True,
         )
 
         status_function = self.lambda_function_for_etl(
@@ -230,6 +242,28 @@ class StepFunctionsStack(cdk.Stack):
         ], apply_to_children=True)
 
 
+        # Failed asynchronous invocations of the trigger go to a dead-letter queue and raise an alarm
+        alert_email_parameter_name = self.mappings.get(FAILURE_ALERT_EMAIL_PARAMETER_KEY)
+        if alert_email_parameter_name is None:
+            # Key missing (not set to ''): most likely a configuration.py copied from the
+            # Infrastructure repository. Deploy without email, but say so loudly.
+            cdk.Annotations.of(self).add_warning(
+                f'{FAILURE_ALERT_EMAIL_PARAMETER_KEY} is missing from the {target_environment} configuration; '
+                'ETL failure alerts will have no email subscription. Add it to lib/configuration.py '
+                "(use '' to opt out explicitly)."
+            )
+            alert_email_parameter_name = ''
+
+        failure_alerting = FailureAlerting(
+            self,
+            f'{target_environment}{self.logical_id_prefix}EtlFailureAlerting',
+            target_environment=target_environment,
+            logical_id_prefix=self.logical_id_prefix,
+            resource_name_prefix=self.resource_name_prefix,
+            removal_policy=self.removal_policy,
+            alert_email_parameter_name=alert_email_parameter_name,
+        )
+
         trigger_function = self.lambda_function_for_etl(
             logical_id_suffix='EtlTrigger',
             resource_name_suffix='etl-trigger',
@@ -243,7 +277,55 @@ class StepFunctionsStack(cdk.Stack):
             job_audit_table=job_audit_table,
             state_machine=machine,
             glue_scripts_bucket=glue_scripts_bucket,
+            dead_letter_queue=failure_alerting.trigger_dlq,
         )
+        failure_alerting.grant_dlq_send(trigger_function)
+
+        # Failed workflows (including Glue job failures, which the catch routes to the Fail state)
+        failure_alerting.add_alarm(
+            logical_id_suffix='EtlStateMachineFailedAlarm',
+            alarm_name_suffix='etl-state-machine-failed',
+            alarm_description=(
+                'An ETL workflow execution failed. Check the failed execution in Step Functions '
+                'and the error_message in the job audit table. '
+                f'Playbook: {TROUBLESHOOTING_GUIDE_PATH} in the repository.'
+            ),
+            metric=machine.metric_failed(period=cdk.Duration.minutes(1), statistic=cloudwatch.Stats.SUM),
+        )
+        # Each asynchronous retry of the trigger is a separate invocation. A five-period window keeps
+        # the alarm in ALARM between retries of the same event, so one incident sends one notification.
+        failure_alerting.add_alarm(
+            logical_id_suffix='EtlTriggerErrorsAlarm',
+            alarm_name_suffix='etl-trigger-errors',
+            alarm_description=(
+                'The ETL trigger Lambda failed for an uploaded file. Lambda retries it; if all '
+                'retries fail, the event goes to the ETL trigger dead-letter queue. '
+                f'Playbook: {TROUBLESHOOTING_GUIDE_PATH} in the repository.'
+            ),
+            metric=trigger_function.metric_errors(period=cdk.Duration.minutes(1), statistic=cloudwatch.Stats.SUM),
+            evaluation_periods=5,
+        )
+
+        # Duplicate S3 events: the handler checks whether an existing execution with the same
+        # name was started for the same object. Execution names are only known at runtime.
+        execution_arn_pattern = \
+            f'arn:{self.partition}:states:{self.region}:{self.account}:execution:{machine.state_machine_name}:*'
+        trigger_function.add_to_role_policy(iam.PolicyStatement(
+            actions=['states:DescribeExecution'],
+            resources=[execution_arn_pattern],
+        ))
+        execution_wildcard_finding = \
+            '/^Resource::arn:<AWS::Partition>:states:<AWS::Region>:<AWS::AccountId>:execution:.*:\\*$/g'
+        NagSuppressions.add_resource_suppressions(trigger_function.role.node.find_child('DefaultPolicy'), [
+            {
+                'id': 'AwsSolutions-IAM5',
+                'reason': (
+                    'DescribeExecution needs the execution name, which is only known at runtime; '
+                    'the wildcard is limited to executions of this one state machine'
+                ),
+                'applies_to': [{'regex': execution_wildcard_finding}],
+            },
+        ])
 
         # Will create CustomResource and Lambda to add event handler to imported bucket
         # TODO: Apply rotation and retention policies to Custom Resource Lambda log group
@@ -282,6 +364,13 @@ class StepFunctionsStack(cdk.Stack):
                     "status": sns.SubscriptionFilter.string_filter(allowlist=['SUCCEEDED']),
                 }
             )
+        )
+        # Failed workflows also reach a person: the alert email address, for FAILED messages only
+        failure_alerting.subscribe_alert_email(
+            notification_topic,
+            filter_policy={
+                'status': sns.SubscriptionFilter.string_filter(allowlist=['FAILED']),
+            },
         )
 
 
@@ -484,6 +573,7 @@ class StepFunctionsStack(cdk.Stack):
         state_machine: stepfunctions.StateMachine = None,
         glue_scripts_bucket: s3.Bucket = None,
         lambda_environment: dict = {},
+        dead_letter_queue: sqs.IQueue = None,
     ) -> _lambda.Function:
         """Creates a Lambda Function to support the ETL process
 
@@ -503,6 +593,8 @@ class StepFunctionsStack(cdk.Stack):
             Optional Step Function StateMachine for execution (if used by the Lambda)
         lambda_environment: optional
             Optional environment variable key, value pairs to pass to Lambda
+        dead_letter_queue: optional
+            Optional SQS queue for events that fail all asynchronous invocation attempts
 
         Returns
         -------
@@ -531,6 +623,7 @@ class StepFunctionsStack(cdk.Stack):
             environment=lambda_environment,
             timeout=cdk.Duration.seconds(10),
             log_group=cloudwatch_log_group,
+            dead_letter_queue=dead_letter_queue,
             role=self.get_lambda_role(
                 logical_id_suffix,
                 resource_name_suffix,
